@@ -839,6 +839,58 @@ where SectionID: Hashable & Sendable {
             self.performNextPendingMutationIfNeeded()
         }
 
+        let snapshotAnimated = options.applicationMode == .differences
+            && resolvedTransaction.snapshotAnimation
+            && applyPlan.hasSnapshotChanges
+        let metrics = TableApplyAnimationMetrics()
+        var didSynchronizeVisualState = false
+
+        let synchronizeVisualStateIfImmediate: @MainActor () -> Void = { [weak self] in
+            guard
+                let self,
+                !snapshotAnimated,
+                !resolvedTransaction.contentAnimation,
+                !resolvedTransaction.layoutAnimation,
+                !self.hasVisibleRowReload(applyPlan: applyPlan)
+            else { return }
+
+            self.restoreSelection(for: selectedItemIdentities)
+            self.synchronizeControlledSelection()
+            self.reconcileSelection()
+
+            var needsLayoutInvalidation =
+                rowHeightsChanged
+                || supplementaryHeightsChanged
+                || options.applicationMode == .reloadData
+                || !applyPlan.snapshotLayoutInvalidationItems.isEmpty
+            let immediateCoordinator = ListAnimationCompletionCoordinator {}
+            if applyPlan.shouldRunVisibleRefresh {
+                let refresh = self.refreshVisibleRowsIfNeeded(
+                    applyPlan: applyPlan,
+                    animatingContent: false,
+                    coordinator: immediateCoordinator
+                )
+                metrics.visibleReconfiguredRowCount = refresh.reconfiguredCount
+                metrics.visibleReloadedRowCount = refresh.reloadedCount
+                metrics.contentTransitionCount = refresh.transitionCount
+                let supplementaryRefresh = self.refreshVisibleSupplementariesIfNeeded(
+                    applyPlan: applyPlan
+                )
+                metrics.visibleReconfiguredSupplementaryCount = supplementaryRefresh.reconfiguredCount
+                needsLayoutInvalidation = needsLayoutInvalidation
+                    || refresh.needsLayoutInvalidation
+                    || supplementaryRefresh.needsLayoutInvalidation
+            }
+            metrics.layoutInvalidated = needsLayoutInvalidation
+            metrics.layoutAnimated = self.performLayoutUpdate(
+                invalidating: metrics.layoutInvalidated,
+                animated: false,
+                coordinator: immediateCoordinator
+            )
+            immediateCoordinator.finishScheduling()
+            didSynchronizeVisualState = true
+        }
+
         // 将 UIKit 的 diffable completion 统一延迟到新的 MainActor turn，避免在
         // UIKit 尚未退出内部提交栈时继续执行选择、布局或下一次 mutation。
         let didApplyBox = TableMainActorCallbackBox { [weak self] in
@@ -850,11 +902,13 @@ where SectionID: Hashable & Sendable {
                 return
             }
             self.tableView?.reloadSectionIndexTitles()
-            self.restoreSelection(for: selectedItemIdentities)
-            self.synchronizeControlledSelection()
-            self.reconcileSelection()
-            let metrics = TableApplyAnimationMetrics()
-            let animationCoordinator = ListAnimationCompletionCoordinator {
+            if !didSynchronizeVisualState {
+                self.restoreSelection(for: selectedItemIdentities)
+                self.synchronizeControlledSelection()
+                self.reconcileSelection()
+            }
+            let animationCoordinator = ListAnimationCompletionCoordinator { [weak self] in
+                guard let self else { return }
                 guard self.applyGeneration == generation else {
                     finishAsSuperseded()
                     return
@@ -866,9 +920,6 @@ where SectionID: Hashable & Sendable {
                         visibleAnchor: visibleAnchor,
                         animated: resolvedTransaction.scrollAnimation
                     )
-                let snapshotAnimated = options.applicationMode == .differences
-                    && resolvedTransaction.snapshotAnimation
-                    && applyPlan.hasSnapshotChanges
                 let completedSummary = applyPlan.completedSummary(
                     visibleReconfiguredRowCount: metrics.visibleReconfiguredRowCount,
                     visibleReloadedRowCount: metrics.visibleReloadedRowCount,
@@ -894,6 +945,11 @@ where SectionID: Hashable & Sendable {
                 )
                 completion?(completedSummary)
                 self.performNextPendingMutationIfNeeded()
+            }
+
+            if didSynchronizeVisualState {
+                animationCoordinator.finishScheduling()
+                return
             }
 
             var needsLayoutInvalidation = rowHeightsChanged || supplementaryHeightsChanged || options.applicationMode == .reloadData
@@ -927,13 +983,25 @@ where SectionID: Hashable & Sendable {
 
         switch options.applicationMode {
         case .differences:
-            dataSource.apply(
-                snapshot,
-                animatingDifferences: resolvedTransaction.snapshotAnimation,
-                completion: didApply
-            )
+            if snapshotAnimated {
+                dataSource.apply(
+                    snapshot,
+                    animatingDifferences: true,
+                    completion: didApply
+                )
+            } else {
+                dataSource.apply(
+                    snapshot,
+                    animatingDifferences: false,
+                    completion: nil
+                )
+                synchronizeVisualStateIfImmediate()
+                didApply()
+            }
         case .reloadData:
-            dataSource.applySnapshotUsingReloadData(snapshot, completion: didApply)
+            dataSource.applySnapshotUsingReloadData(snapshot, completion: nil)
+            synchronizeVisualStateIfImmediate()
+            didApply()
         }
 
         return summary
@@ -2594,8 +2662,12 @@ where SectionID: Hashable & Sendable {
                         coordinator.leave()
                     }
                     transitionCount += 1
-                } else {
+                } else if animatingContent {
                     row.configureVisibleCell(cell, context)
+                } else {
+                    UIView.performWithoutAnimation {
+                        row.configureVisibleCell(cell, context)
+                    }
                 }
                 needsLayoutInvalidation = needsLayoutInvalidation || layout == .invalidate
                 reconfiguredCount += 1
@@ -2644,8 +2716,31 @@ where SectionID: Hashable & Sendable {
             tableView.beginUpdates()
             tableView.endUpdates()
             tableView.layoutIfNeeded()
+            for cell in tableView.visibleCells {
+                cell.layoutIfNeeded()
+            }
         }
         return false
+    }
+
+    private func hasVisibleRowReload(applyPlan: ListApplyPlan) -> Bool {
+        guard applyPlan.shouldRunVisibleRefresh, let tableView else { return false }
+        return (tableView.indexPathsForVisibleRows ?? []).contains { indexPath in
+            guard
+                let row = row(at: indexPath),
+                let rowSnapshot = applyPlan.newRowsByIdentity[row.identity],
+                let oldRowSnapshot = applyPlan.oldRowsByIdentity[row.identity],
+                !applyPlan.snapshotReloadSections.contains(row.identity.sectionID),
+                ListApplyPlanner.shouldRefreshVisibleRow(
+                    rowSnapshot,
+                    oldRow: oldRowSnapshot
+                ),
+                tableView.cellForRow(at: indexPath) != nil,
+                case .row(let refreshRule) = rowSnapshot.refreshRule,
+                case .reload = refreshRule.action
+            else { return false }
+            return true
+        }
     }
 
     private func refreshVisibleSupplementariesIfNeeded(

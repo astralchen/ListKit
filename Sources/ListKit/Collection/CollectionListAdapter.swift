@@ -1062,6 +1062,61 @@ where SectionID: Hashable & Sendable {
 
         isApplyingSnapshot = true
         let completionBox = completion.map(ListApplySummaryCompletionBox.init)
+        let snapshotAnimated =
+            options.applicationMode == .differences
+            && resolvedTransaction.snapshotAnimation
+            && applyPlan.hasSnapshotChanges
+        let hasOutlineHierarchy = newSections.contains(where: \.hasOutlineHierarchy)
+        let metrics = CollectionApplyAnimationMetrics()
+        var didSynchronizeVisualState = false
+
+        let synchronizeVisualStateIfImmediate: @MainActor () -> Void = { [weak self] in
+            guard
+                let self,
+                !hasOutlineHierarchy,
+                !snapshotAnimated,
+                !resolvedTransaction.contentAnimation,
+                !resolvedTransaction.layoutAnimation,
+                !self.hasVisibleRowReload(applyPlan: applyPlan)
+            else { return }
+
+            self.restoreSelection(for: selectedItemIdentities)
+            self.synchronizeControlledSelection()
+            self.reconcileSelection()
+            self.rebindVisibleSupplementaryTapHandlers()
+
+            metrics.layoutInvalidated = shouldInvalidateLayout
+            let immediateCoordinator = ListAnimationCompletionCoordinator {}
+            if applyPlan.shouldRunVisibleRefresh {
+                let refresh = self.refreshVisibleRowsIfNeeded(
+                    applyPlan: applyPlan,
+                    animatingContent: false,
+                    coordinator: immediateCoordinator
+                )
+                let supplementaryRefresh = self.refreshVisibleSupplementariesIfNeeded(
+                    applyPlan: applyPlan
+                )
+                metrics.visibleReconfiguredRowCount = refresh.reconfiguredCount
+                metrics.visibleReloadedRowCount = refresh.reloadedCount
+                metrics.contentTransitionCount = refresh.transitionCount
+                metrics.visibleReconfiguredSupplementaryCount = supplementaryRefresh.reconfiguredCount
+                metrics.layoutInvalidated =
+                    metrics.layoutInvalidated
+                    || refresh.needsLayoutInvalidation
+                    || supplementaryRefresh.needsLayoutInvalidation
+            }
+            immediateCoordinator.finishScheduling()
+            if metrics.layoutInvalidated {
+                self.performLayoutUpdate(
+                    invalidating: true,
+                    animated: false
+                ) { layoutAnimated in
+                    metrics.layoutAnimated = layoutAnimated
+                }
+            }
+            didSynchronizeVisualState = true
+        }
+
         let finishAsSuperseded: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             self.isApplyingSnapshot = false
@@ -1079,19 +1134,17 @@ where SectionID: Hashable & Sendable {
             }
             self.isApplyingSnapshot = false
             self.refreshSectionIndexView()
-            self.restoreSelection(for: selectedItemIdentities)
-            self.synchronizeControlledSelection()
-            self.reconcileSelection()
-            let metrics = CollectionApplyAnimationMetrics()
-            let completeAnimation = {
+            if !didSynchronizeVisualState {
+                self.restoreSelection(for: selectedItemIdentities)
+                self.synchronizeControlledSelection()
+                self.reconcileSelection()
+            }
+            let completeAnimation: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
                 guard self.applyGeneration == generation else {
                     finishAsSuperseded()
                     return
                 }
-                let snapshotAnimated =
-                    options.applicationMode == .differences
-                    && resolvedTransaction.snapshotAnimation
-                    && applyPlan.hasSnapshotChanges
                 let completedSummary = applyPlan.completedSummary(
                     visibleReconfiguredRowCount: metrics.visibleReconfiguredRowCount,
                     visibleReloadedRowCount: metrics.visibleReloadedRowCount,
@@ -1121,6 +1174,22 @@ where SectionID: Hashable & Sendable {
             let animationCoordinator = ListAnimationCompletionCoordinator {
                 finalAnimationBox.call()
             }
+            let performFinalScroll: @MainActor () -> Void = { [weak self] in
+                guard let self, self.applyGeneration == generation else { return }
+                self.restoreOrthogonalOffsets(orthogonalOffsets)
+                guard !mutationToken.isSuperseded else { return }
+                metrics.scrollOutcome = self.performScrollBehavior(
+                    resolvedTransaction.scrollBehavior,
+                    visibleAnchor: visibleAnchor,
+                    animated: resolvedTransaction.scrollAnimation
+                )
+            }
+
+            if didSynchronizeVisualState {
+                performFinalScroll()
+                animationCoordinator.finishScheduling()
+                return
+            }
 
             self.rebindVisibleSupplementaryTapHandlers()
             metrics.layoutInvalidated = shouldInvalidateLayout
@@ -1141,16 +1210,6 @@ where SectionID: Hashable & Sendable {
                     metrics.layoutInvalidated
                     || refresh.needsLayoutInvalidation
                     || supplementaryRefresh.needsLayoutInvalidation
-            }
-            let performFinalScroll = {
-                guard self.applyGeneration == generation else { return }
-                self.restoreOrthogonalOffsets(orthogonalOffsets)
-                guard !mutationToken.isSuperseded else { return }
-                metrics.scrollOutcome = self.performScrollBehavior(
-                    resolvedTransaction.scrollBehavior,
-                    visibleAnchor: visibleAnchor,
-                    animated: resolvedTransaction.scrollAnimation
-                )
             }
             if metrics.layoutInvalidated {
                 animationCoordinator.enter()
@@ -1189,13 +1248,25 @@ where SectionID: Hashable & Sendable {
 
         switch options.applicationMode {
         case .differences:
-            dataSource.apply(
-                snapshot,
-                animatingDifferences: resolvedTransaction.snapshotAnimation,
-                completion: didApply
-            )
+            if snapshotAnimated {
+                dataSource.apply(
+                    snapshot,
+                    animatingDifferences: true,
+                    completion: didApply
+                )
+            } else {
+                dataSource.apply(
+                    snapshot,
+                    animatingDifferences: false,
+                    completion: nil
+                )
+                synchronizeVisualStateIfImmediate()
+                didApply()
+            }
         case .reloadData:
-            dataSource.applySnapshotUsingReloadData(snapshot, completion: didApply)
+            dataSource.applySnapshotUsingReloadData(snapshot, completion: nil)
+            synchronizeVisualStateIfImmediate()
+            didApply()
         }
 
         return summary
@@ -1520,8 +1591,10 @@ where SectionID: Hashable & Sendable {
                         completion: { _ in animationCoordinator.leave() }
                     )
                     contentTransitionCount += 1
-                } else {
+                } else if resolvedTransaction.contentAnimation {
                     configure()
+                } else {
+                    UIView.performWithoutAnimation(configure)
                 }
                 needsLayoutInvalidation = needsLayoutInvalidation || layout == .invalidate
             }
@@ -3702,6 +3775,9 @@ where SectionID: Hashable & Sendable {
             collectionView.performBatchUpdates {
                 collectionView.collectionViewLayout.invalidateLayout()
                 collectionView.layoutIfNeeded()
+                for cell in collectionView.visibleCells {
+                    cell.layoutIfNeeded()
+                }
             } completion: { finished in
                 completion(finished)
             }
@@ -3709,8 +3785,31 @@ where SectionID: Hashable & Sendable {
             UIView.performWithoutAnimation {
                 collectionView.collectionViewLayout.invalidateLayout()
                 collectionView.layoutIfNeeded()
+                for cell in collectionView.visibleCells {
+                    cell.layoutIfNeeded()
+                }
             }
             completion(false)
+        }
+    }
+
+    private func hasVisibleRowReload(applyPlan: ListApplyPlan) -> Bool {
+        guard applyPlan.shouldRunVisibleRefresh, let collectionView else { return false }
+        return collectionView.indexPathsForVisibleItems.contains { indexPath in
+            guard
+                let row = row(at: indexPath),
+                let rowSnapshot = applyPlan.newRowsByIdentity[row.identity],
+                let oldRowSnapshot = applyPlan.oldRowsByIdentity[row.identity],
+                !applyPlan.snapshotReloadSections.contains(row.identity.sectionID),
+                ListApplyPlanner.shouldRefreshVisibleRow(
+                    rowSnapshot,
+                    oldRow: oldRowSnapshot
+                ),
+                collectionView.cellForItem(at: indexPath) != nil,
+                case .row(let refreshRule) = rowSnapshot.refreshRule,
+                case .reload = refreshRule.action
+            else { return false }
+            return true
         }
     }
 
@@ -3762,8 +3861,12 @@ where SectionID: Hashable & Sendable {
                             coordinator.leave()
                         }
                         transitionCount += 1
-                    } else {
+                    } else if animatingContent {
                         row.configureVisibleCell(cell, context)
+                    } else {
+                        UIView.performWithoutAnimation {
+                            row.configureVisibleCell(cell, context)
+                        }
                     }
                     needsLayoutInvalidation = needsLayoutInvalidation || layout == .invalidate
                     reconfiguredCount += 1

@@ -215,6 +215,58 @@ final class WaterfallLayoutTests: XCTestCase {
         XCTAssertTrue(ListDiagnostics.validate([provider]).contains { $0.message.contains("ProviderRow") })
     }
 
+    func testDisabledApplySynchronizesVisibleCellAndLayoutInSameTurn() async throws {
+        let f = LayoutFixture(width: 360, count: 2)
+        defer { f.close() }
+        _ = await f.adapter.apply(transaction: .disabled) {
+            contentConfigurationSection([80, 100])
+        }
+        f.render()
+
+        let firstPath = IndexPath(item: 0, section: 0)
+        for targetHeight in [260.0, 80.0, 220.0, 80.0] {
+            f.collection.selectItem(at: firstPath, animated: false, scrollPosition: [])
+            f.collection.deselectItem(at: firstPath, animated: true)
+
+            let done = expectation(description: "apply completed for \(targetHeight)")
+            f.adapter.apply(
+                [contentConfigurationSection([targetHeight, 100])],
+                transaction: .disabled,
+                completion: { summary in
+                    XCTAssertEqual(summary.animation.completionState, .completed)
+                    XCTAssertEqual(summary.refreshMetrics.visibleReconfiguredRowCount, 1)
+                    XCTAssertTrue(summary.animation.layoutInvalidated)
+                    done.fulfill()
+                }
+            )
+
+            // Same-turn assertion before any async runloop turn: cell frame, contentConfiguration,
+            // and contentView subview layout must already match atomically without tearing.
+            let cell = try XCTUnwrap(f.collection.cellForItem(at: firstPath))
+            let contentView = try XCTUnwrap(cell.contentView as? WaterfallBoxContentView)
+            XCTAssertEqual(contentView.appliedHeight, targetHeight, accuracy: 0.5)
+            XCTAssertEqual(cell.frame.height, targetHeight, accuracy: 0.5)
+            XCTAssertEqual(contentView.boxView.frame.height, targetHeight, accuracy: 0.5)
+
+            await fulfillment(of: [done], timeout: 2)
+            XCTAssertEqual(cell.frame.height, targetHeight, accuracy: 0.5)
+            XCTAssertEqual(contentView.boxView.frame.height, targetHeight, accuracy: 0.5)
+        }
+    }
+
+    private func contentConfigurationSection(_ heights: [CGFloat]) -> ListSection<Int> {
+        ListSection(0) {
+            for (id, height) in heights.enumerated() {
+                Row(id, model: height, cell: UICollectionViewCell.self) { cell, height, _ in
+                    cell.contentConfiguration = WaterfallBoxConfiguration(height: height)
+                }
+                .refreshID(height)
+            }
+        } layout: {
+            WaterfallLayout(tracks: 2).trackSpacing(10)
+        }
+    }
+
     private func section(_ values: [CGFloat], layout: ListSectionWaterfallLayout) -> ListSection<Int> {
         ListSection(0) {
             for (id, value) in values.enumerated() {
@@ -234,6 +286,50 @@ private enum MeasurementEvent: ListEvent { case ping }
         verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
         horizontal == .required ? CGSize(width: targetSize.width, height: length)
             : CGSize(width: length, height: targetSize.height)
+    }
+}
+
+private struct WaterfallBoxConfiguration: UIContentConfiguration, Hashable {
+    var height: CGFloat
+
+    @MainActor func makeContentView() -> any UIView & UIContentView {
+        WaterfallBoxContentView(configuration: self)
+    }
+
+    func updated(for state: any UIConfigurationState) -> Self { self }
+}
+
+@MainActor private final class WaterfallBoxContentView: UIView, UIContentView {
+    private var appliedConfiguration: WaterfallBoxConfiguration
+    let boxView = UIView()
+    var appliedHeight: CGFloat { appliedConfiguration.height }
+
+    init(configuration: WaterfallBoxConfiguration) {
+        appliedConfiguration = configuration
+        super.init(frame: .zero)
+        addSubview(boxView)
+        setNeedsLayout()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    var configuration: any UIContentConfiguration {
+        get { appliedConfiguration }
+        set {
+            guard let next = newValue as? WaterfallBoxConfiguration,
+                  next != appliedConfiguration else { return }
+            appliedConfiguration = next
+            setNeedsLayout()
+        }
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        CGSize(width: size.width, height: appliedConfiguration.height)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        boxView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: appliedConfiguration.height)
     }
 }
 
