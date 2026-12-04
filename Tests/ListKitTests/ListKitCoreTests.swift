@@ -38,6 +38,21 @@ private struct SeparatorEqualityFixtures: @unchecked Sendable {
 
 @MainActor
 final class ListKitCoreTests: XCTestCase {
+    func testIdentityOnlyFormatsValuesWhenDescriptionIsRequested() {
+        struct ID: Hashable, Sendable, CustomStringConvertible {
+            let canDescribe: Bool
+            var description: String {
+                XCTAssertTrue(canDescribe, "Constructing, comparing and hashing an ID must not format it")
+                return "row"
+            }
+        }
+        let value = ID(canDescribe: false)
+        let first = AnyListID(value)
+        XCTAssertEqual(Set([first, AnyListID(value)]).count, 1)
+        XCTAssertEqual(first.typed(ID.self), value)
+        XCTAssertEqual(AnyListID(ID(canDescribe: true)).description, "row <\(ObjectIdentifier(ID.self))>")
+    }
+
     func testAsyncMutationBridgeHandlesCancelBeforeRegister() async {
         let cancelled = ListRefreshSummary(
             animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)

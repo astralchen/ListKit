@@ -9,7 +9,7 @@ import UIKit
 public struct AnyListID: Hashable, CustomStringConvertible, @unchecked Sendable {
     private let value: AnyHashable
     private let valueType: ObjectIdentifier
-    private let valueDescription: String
+    private let describeValue: @Sendable () -> String
 
     /// 类型擦除任意数据 id。
     ///
@@ -17,7 +17,7 @@ public struct AnyListID: Hashable, CustomStringConvertible, @unchecked Sendable 
     public init<ID>(_ id: ID) where ID: Hashable & Sendable {
         self.value = AnyHashable(id)
         self.valueType = ObjectIdentifier(ID.self)
-        self.valueDescription = String(describing: id)
+        self.describeValue = { String(describing: id) }
     }
 
     /// 尝试将保存的标识符值转换为指定类型。
@@ -31,7 +31,7 @@ public struct AnyListID: Hashable, CustomStringConvertible, @unchecked Sendable 
 
     /// 同时包含原始值描述和类型标识的调试字符串。
     public var description: String {
-        "\(valueDescription) <\(valueType)>"
+        "\(describeValue()) <\(valueType)>"
     }
 
     /// 比较原始值和原始类型；不同类型的相同文本值不会相等。
