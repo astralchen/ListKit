@@ -43,33 +43,41 @@ final class ListCollectionLayout: UICollectionViewCompositionalLayout {
         return result
     }
 
-    // 沿用 UICollectionViewCompositionalLayout 的系统方向行为，不额外覆盖坐标翻转。
+    // 滚动轴边距可由吸顶容器根据 contentSize 同步写入。用它重建分区会重置自适应行的
+    // 测量结果，导致 contentSize 与边距反复变化。仅交叉轴边距参与轨道尺寸比较。
+    private func crossAxisInsets(_ insets: UIEdgeInsets) -> UIEdgeInsets {
+        if configuration.scrollDirection == .horizontal {
+            return UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
+        }
+        return UIEdgeInsets(top: 0, left: insets.left, bottom: 0, right: insets.right)
+    }
 
-    /// 当前监听的集合视图；弱引用避免延长视图生命周期，也用于防止重复注册监听。
     private weak var observedCollection: UICollectionView?
-    /// 保留内容边距的观察令牌，使监听在布局存续期间保持有效。
     private var insetObservation: NSKeyValueObservation?
-    /// 保留系统调整后内容边距的观察令牌，以响应安全区等因素引起的边距变化。
     private var adjustedInsetObservation: NSKeyValueObservation?
 
-    /// 为集合视图注册边距监听；切换视图时替换观察令牌，边距实际变化后使布局失效。
     private func observeInsets(of collection: UICollectionView) {
         guard observedCollection !== collection else { return }
         observedCollection = collection
-        insetObservation = collection.observe(\.contentInset, options: [.old, .new]) { [weak self] _, change in
-            guard change.oldValue != change.newValue else { return }
-            MainActor.assumeIsolated { self?.invalidateLayout() }
+        // UIKit 不一定会因边距变化调用 prepare()。两种通知与 prepare() 共用同一份快照。
+        let onChange: @Sendable (UICollectionView, NSKeyValueObservedChange<UIEdgeInsets>) -> Void = {
+            [weak self] collection, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.collectionView === collection else { return }
+                let insets = self.crossAxisInsets(collection.adjustedContentInset)
+                guard self.previousCrossAxisInsets != insets else { return }
+                self.previousCrossAxisInsets = insets
+                self.invalidateLayout()
+            }
         }
-        adjustedInsetObservation = collection.observe(\.adjustedContentInset, options: [.old, .new]) { [weak self] _, change in
-            guard change.oldValue != change.newValue else { return }
-            MainActor.assumeIsolated { self?.invalidateLayout() }
-        }
+        insetObservation = collection.observe(\.contentInset, changeHandler: onChange)
+        adjustedInsetObservation = collection.observe(\.adjustedContentInset, changeHandler: onChange)
     }
 
     /// 上次准备布局时的容器尺寸；为空表示尚未建立环境快照。
     private var previousSize: CGSize?
-    /// 上次准备布局时系统调整后的内容边距。
-    private var previousInsets: UIEdgeInsets?
+    /// 上次用于布局的交叉轴边距。
+    private var previousCrossAxisInsets: UIEdgeInsets?
     /// 上次准备布局时的安全区边距，独立于内容边距参与变化检测。
     private var previousSafeArea: UIEdgeInsets?
     /// 上次准备布局时实际生效的界面布局方向。
@@ -79,21 +87,22 @@ final class ListCollectionLayout: UICollectionViewCompositionalLayout {
     /// 上次准备布局时配置的主滚动方向。
     private var previousScrollDirection: UICollectionView.ScrollDirection?
 
-    /// 更新边距监听与环境快照；已有快照且环境变化时，使布局失效后交由 UIKit 准备布局。
+    /// 更新环境快照；已有快照且环境变化时，使布局失效后交由 UIKit 准备布局。
     override func prepare() {
         if let collectionView {
             observeInsets(of: collectionView)
+            let insets = crossAxisInsets(collectionView.adjustedContentInset)
             // 首次准备仅建立快照，后续才比较环境，避免首次布局时额外触发失效。
             let changed = previousSize != nil && (
                 previousSize != collectionView.bounds.size
-                || previousInsets != collectionView.adjustedContentInset
+                || previousCrossAxisInsets != insets
                 || previousSafeArea != collectionView.safeAreaInsets
                 || previousDirection != collectionView.effectiveUserInterfaceLayoutDirection
-                    || previousTraits != collectionView.traitCollection
-                    || previousScrollDirection != configuration.scrollDirection)
+                || previousTraits != collectionView.traitCollection
+                || previousScrollDirection != configuration.scrollDirection)
             // 在触发布局失效前保存当前环境，避免重复检测到同一次变化。
             previousSize = collectionView.bounds.size
-            previousInsets = collectionView.adjustedContentInset
+            previousCrossAxisInsets = insets
             previousSafeArea = collectionView.safeAreaInsets
             previousDirection = collectionView.effectiveUserInterfaceLayoutDirection
             previousTraits = collectionView.traitCollection
