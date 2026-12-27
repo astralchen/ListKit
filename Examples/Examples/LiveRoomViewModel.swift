@@ -808,6 +808,7 @@ final class LiveRoomViewModel {
                 cell.configure(message)
             }
             .refreshID(message.refreshToken)
+            .refresh(when: .automatic, scope: .visible)
             .contentTransition(.opacity)
             .selectionDisabled()
             .contextMenu { _ in
@@ -1009,6 +1010,7 @@ final class LiveRoomViewModel {
                 cell.configure(event)
             }
             .refreshID(event.refreshToken)
+            .refresh(when: .automatic, scope: .visible)
             .contentTransition(.opacity)
             .selected(event.isSelected)
             .focusable()

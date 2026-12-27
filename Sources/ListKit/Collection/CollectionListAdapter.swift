@@ -982,7 +982,7 @@ where SectionID: Hashable & Sendable {
             guard let previous = sections.first(where: { $0.id == next.id }),
                 previous.rows.count == next.rows.count else { return true }
             return zip(previous.rows, next.rows).contains { old, new in
-                old.identity != new.identity || new.refreshID == nil || old.refreshID != new.refreshID
+                old.identity != new.identity || new.remeasuresOnEveryApply || old.refreshID != new.refreshID
                     || old.isSelected != new.isSelected
             }
         }
@@ -1394,6 +1394,12 @@ where SectionID: Hashable & Sendable {
             }.schedule()
             return ListRefreshSummary(requestedTargetCount: subscribers.first?.rowIDs.count ?? 0)
         }
+        if let cellMeasurements {
+            let resized = resolvedActions.filter { $0.value != .reconfigure(layout: .none) }
+            if !resized.isEmpty {
+                cellMeasurements.invalidate { resized[$0] != nil }
+            }
+        }
         if scope == .visible {
             return refreshVisibleRows(
                 subscribers,
@@ -1715,6 +1721,7 @@ where SectionID: Hashable & Sendable {
                 animatingDifferences: false
             )
         }
+        cellMeasurements?.invalidate { refreshSectionIDs.contains($0.sectionID) }
         snapshot.reloadSections(orderedRefreshSectionIDs)
         isApplyingSnapshot = true
         let mutationToken = mutationCoordinator.begin(
@@ -1842,6 +1849,7 @@ where SectionID: Hashable & Sendable {
 
         applyGeneration += 1
         let generation = applyGeneration
+        cellMeasurements?.clear()
         isApplyingSnapshot = true
         let mutationToken = mutationCoordinator.begin(
             kind: .reloadAll,

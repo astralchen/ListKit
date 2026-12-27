@@ -108,27 +108,55 @@ final class WaterfallLayoutTests: XCTestCase {
         XCTAssertEqual(measurements[0], count + 1)
     }
 
-    func testUnversionedRowsRemeasureOnApplyAndMeasurementsNeverDispatchEvents() throws {
+    func testUnversionedMeasurementsFollowRefreshTriggerAndNeverDispatchEvents() throws {
         let collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
         let adapter = CollectionListAdapter<Int>(collectionView: collection)
         var measurements = 0, events = 0, displays = 0
         adapter.onEvent(MeasurementEvent.self) { _, _ in events += 1 }
-        func apply(_ value: CGFloat) throws {
+        func apply(_ value: CGFloat, rule: ListRowRefreshRule = .init()) throws {
             adapter.apply([ListSection(0) {
                 Row(0, model: value, cell: WaterfallLengthCell.self) { cell, value, context in
                     cell.length = value
                     if context.isMeasuring { measurements += 1 }
                     context.send(MeasurementEvent.ping)
-                }.onAppear { _, _ in displays += 1 }
+                }.refresh(rule).onAppear { _, _ in displays += 1 }
             } layout: { WaterfallLayout(tracks: 1) }], transaction: .disabled)
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
             _ = try XCTUnwrap(adapter.makeCompositionalSection(for: 0, environment: TestLayoutEnvironment()))
         }
         try apply(40)
         try apply(80)
+        XCTAssertEqual(measurements, 1)
+        try apply(80, rule: .init(trigger: .everyApply))
         XCTAssertEqual(measurements, 2)
         XCTAssertEqual(events, 0)
         XCTAssertEqual(displays, 0)
+    }
+
+    func testTargetedRemeasurementUsesLatestUnversionedWaterfallModel() async throws {
+        let f = LayoutFixture(width: 360, count: 2)
+        defer { f.close() }
+        var measurements = [0, 0]
+        for height: CGFloat in [40, 120] {
+            await f.adapter.apply(transaction: .disabled) {
+                ListSection(0) {
+                    for id in 0..<2 {
+                        Row(id, model: height, cell: WaterfallLengthCell.self) { cell, value, context in
+                            cell.length = value
+                            if context.isMeasuring { measurements[id] += 1 }
+                        }
+                    }
+                } layout: { WaterfallLayout(tracks: 1) }
+            }
+            f.collection.layoutIfNeeded()
+            XCTAssertEqual(try f.frame(0).height, 40, accuracy: 0.5)
+        }
+
+        let before = measurements
+        await f.adapter.reconfigureRows(forRowID: 0, layout: .invalidate, transaction: .disabled)
+        XCTAssertEqual(try f.frame(0).height, 120, accuracy: 0.5)
+        XCTAssertEqual(try f.frame(1).height, 40, accuracy: 0.5)
+        XCTAssertEqual(measurements, [before[0] + 1, before[1]])
     }
 
     func testNativeDirectionChangeAndSwitchToGrid() throws {
@@ -261,6 +289,7 @@ final class WaterfallLayoutTests: XCTestCase {
                     cell.contentConfiguration = WaterfallBoxConfiguration(height: height)
                 }
                 .refreshID(height)
+                .refresh(when: .automatic, scope: .visible)
             }
         } layout: {
             WaterfallLayout(tracks: 2).trackSpacing(10)

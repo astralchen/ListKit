@@ -617,16 +617,26 @@ ListKit 将 Row 刷新拆成彼此正交的 trigger、scope、action 和 layout�
 
 | Trigger | 行为 |
 | --- | --- |
-| `.automatic` | 默认；未设置 `refreshID` 时每次 apply 刷新，设置后仅在值变化时刷新。 |
-| `.refreshIDChanges` | 仅当新旧 `refreshID` 不相等时刷新。`nil ↔ value` 也属于变化。 |
+| `.automatic` | 未设置 `refreshID` 时每次 apply 刷新，设置后仅在值变化时刷新。 |
+| `.refreshIDChanges` | Row的默认策略。仅当新旧 `refreshID` 不相等时刷新。`nil ↔ value` 也属于变化。 |
 | `.everyApply` | identity 保持不变时每次 apply 都刷新。 |
 | `.never` | identity 不变时不主动刷新。 |
 
-`refreshID` 始终独立于 presentation identity。默认 Row 规则为
-`.automatic + .visible + .reconfigure(layout: .none)`。`.visible` reconfigure 直接配置当前 Cell；
-visible reload 只筛选当前可见 identity，但由于 diffable data source 禁止直接调用列表 mutation API，
-仍通过 snapshot `reloadItems` 提交，动画来自 `contentAnimation`。`.allMatching` 使用 snapshot `reconfigureItems/reloadItems`，
-动画来自 `snapshotAnimation`。内容可能改变自适应尺寸时显式选择布局重测：
+`refreshID` 独立于 presentation identity。Row默认使用
+`.refreshIDChanges + .allMatching + .reconfigure(layout: .none)`。调用 `.refresh(when:)` 时省略
+`scope` 也会使用 `.allMatching`，与主动刷新 API 一致。
+
+ListKit 对满足触发条件且身份保持不变的条目调用 `NSDiffableDataSourceSnapshot.reconfigureItems(_:)`，
+再由 `UICollectionViewDiffableDataSource` 或 `UITableViewDiffableDataSource` 提交快照。
+UIKit 可在重配后更新自适应行高。`layout: .none` 表示 ListKit 不额外使整份布局失效。
+
+同一 ID 未设置 `refreshID` 或版本不变时，重复 `apply` 只更新条目描述，不请求重配。
+要让已显示的 Cell 反映新 model，请传入能反映内容变化的 `refreshID`，或主动调用 `reconfigureRows`。
+需要每次提交都刷新时显式选择 `.everyApply`。
+
+Row 在 `.allMatching` 范围内重配和重载时使用 `snapshotAnimation`。显式选择 `.visible` 时，重配直接配置当前可见 Cell，
+重载仍通过快照的 `reloadItems` 提交可见条目，两者使用 `contentAnimation`。
+需要额外重测布局时可指定 `.invalidate`。
 
 ```swift
 Row(model: message, cell: MessageCell.self) { cell, message, _ in
@@ -1052,6 +1062,7 @@ Row(model: score, id: \.playerID, cell: ScoreCell.self) { cell, score, _ in
     cell.configure(with: score)
 }
 .refreshID(score.version)
+.refresh(when: .refreshIDChanges, scope: .visible)
 .contentTransition(.opacity(duration: 0.18))
 ```
 

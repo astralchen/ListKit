@@ -426,7 +426,7 @@ final class ListKitCoreTests: XCTestCase {
                         }
                     }
                     .refreshID(2)
-                    .refresh(when: .automatic)
+                    .refresh(when: .automatic, scope: .visible)
                     // Keep the first mutation active long enough for this test to enqueue
                     // the coalescing apply even when the full scheme is under UI-test load.
                     .contentTransition(.opacity(duration: 2))
@@ -515,7 +515,7 @@ final class ListKitCoreTests: XCTestCase {
                         }
                     }
                     .refreshID(2)
-                    .refresh(when: .automatic)
+                    .refresh(when: .automatic, scope: .visible)
                     .contentTransition(.opacity(duration: 0.35))
                 }
             }
@@ -574,7 +574,7 @@ final class ListKitCoreTests: XCTestCase {
                     cell.name = value
                 }
                 .refreshID(1)
-                .refresh(when: .refreshIDChanges)
+                .refresh(when: .refreshIDChanges, scope: .visible)
             }
         }
         collectionView.layoutIfNeeded()
@@ -590,7 +590,7 @@ final class ListKitCoreTests: XCTestCase {
                     cell.name = value
                 }
                 .refreshID(2)
-                .refresh(when: .refreshIDChanges)
+                .refresh(when: .refreshIDChanges, scope: .visible)
             }
         }
 

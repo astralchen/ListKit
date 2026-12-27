@@ -452,7 +452,7 @@ let chained = ListSection(0) { rows }
 
 布局省略 `decorationItems` 时，默认按当前装饰注册生成背景；因此新增注册会获得默认背景，清空注册会移除这些默认背景。显式 decoration 几何仍由完整布局值决定。
 
-普通示例可以省略 Row 的 `.refresh(when: .automatic)` 和 `DecorationItemLayout` 的 `zIndex: -1`，两者均为默认值；保留业务需要的 `refreshID`、布局尺寸和 inset 即可。
+Row 默认按 `refreshID` 变化重配所有匹配项。更新同一身份的内容时应提供版本。`DecorationItemLayout` 的 `zIndex` 默认为 -1。
 
 ## 状态、环境与单值语义
 

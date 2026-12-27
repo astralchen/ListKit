@@ -244,7 +244,7 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
     private let configure: @MainActor (Cell, Model, ListContext) -> Void
     private var rowVariant: AnyListID?
     private var rowRefreshID: AnyListID?
-    private var rowRefreshRule: ListRowRefreshRule = .automatic
+    private var rowRefreshRule = ListRowRefreshRule()
     private var rowIsSelected: Bool?
     private var rowIsSelectionDisabled = false
     private var rowIsFocusable: Bool?
@@ -363,16 +363,17 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
         return copy
     }
 
-    /// 分别设置刷新触发、目标范围和执行动作。
+    /// 分别设置刷新触发、目标范围和执行动作。默认通过差异快照重配全部匹配条目。
+    /// 仅需直接更新可见单元格时，可显式传入 `scope: .visible`。
     public func refresh(
         when trigger: ListRefreshTrigger,
-        scope: ListRefreshScope = .visible,
+        scope: ListRefreshScope = .allMatching,
         action: ListRowRefreshAction = .reconfigure(layout: .none)
     ) -> Self {
         refresh(ListRowRefreshRule(trigger: trigger, scope: scope, action: action))
     }
 
-    /// 设置相同 identity 的可见内容刷新过渡。
+    /// 设置相同 identity 的可见内容刷新过渡，配合 `scope: .visible` 使用。
     public func contentTransition(_ transition: ListContentTransition) -> Self {
         var copy = self
         copy.rowContentTransition = transition
@@ -1206,8 +1207,8 @@ public struct ListDisclosureGroup: ListRowRepresentable {
 /// 适用于已有单元格出队与配置逻辑的页面，可接入 ListKit 的身份、差异更新、刷新与事件处理。
 /// 常规页面可使用强类型的 `Row(model:cell:)` 声明条目。
 /// 提供者负责返回与声明展示身份一致的单元格。
-/// 默认可见刷新只调用 `configureVisibleCell`，该闭包的默认实现为空；
-/// 需要原地更新内容时应提供此闭包，或选择重载动作重新执行单元格提供者。
+/// 默认通过差异快照重配匹配条目，提供者应为同一展示身份返回相同类型的单元格。
+/// 显式选择 `.visible` 重配时只调用 `configureVisibleCell`，该闭包的默认实现为空。
 public struct ProviderRow<ID>: ListRowRepresentable where ID: Hashable & Sendable {
     private let id: ID
     private let presentationID: ObjectIdentifier
@@ -1216,7 +1217,7 @@ public struct ProviderRow<ID>: ListRowRepresentable where ID: Hashable & Sendabl
     private let visibleCellConfigurator: @MainActor (UICollectionViewCell, ListContext) -> Void
     private var rowVariant: AnyListID?
     private var rowRefreshID: AnyListID?
-    private var rowRefreshRule: ListRowRefreshRule = .automatic
+    private var rowRefreshRule = ListRowRefreshRule()
     private var rowContentTransition: ListContentTransition = .identity
     private var rowSelectHandler: (@MainActor (ListContext) -> Void)?
     private var rowDisplayHandler: (@MainActor (UICollectionViewCell, ListContext) -> Void)?
@@ -1307,18 +1308,18 @@ public struct ProviderRow<ID>: ListRowRepresentable where ID: Hashable & Sendabl
     ///
     /// - Parameters:
     ///   - trigger: 触发内容刷新的条件。
-    ///   - scope: 刷新全部匹配 identity，或仅刷新可见目标。
+    ///   - scope: 默认通过快照刷新全部匹配 identity，可显式选择仅刷新可见目标。
     ///   - action: 当前 ProviderRow 的刷新动作。
     /// - Returns: 应用刷新动作后的 ProviderRow。
     public func refresh(
         when trigger: ListRefreshTrigger,
-        scope: ListRefreshScope = .visible,
+        scope: ListRefreshScope = .allMatching,
         action: ListRowRefreshAction = .reconfigure(layout: .none)
     ) -> Self {
         refresh(ListRowRefreshRule(trigger: trigger, scope: scope, action: action))
     }
 
-    /// 设置 ProviderRow 的可见内容刷新过渡。
+    /// 设置 ProviderRow 的可见内容刷新过渡，配合 `scope: .visible` 使用。
     public func contentTransition(_ transition: ListContentTransition) -> Self {
         var copy = self
         copy.rowContentTransition = transition

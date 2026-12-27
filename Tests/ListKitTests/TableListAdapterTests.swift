@@ -191,7 +191,7 @@ final class TableListAdapterTests: XCTestCase {
                         }
                     }
                     .refreshID(2)
-                    .refresh(when: .automatic)
+                    .refresh(when: .automatic, scope: .visible)
                     .contentTransition(.opacity(duration: 0.35))
                 }
                 .layout { TableLayout().rowHeight(.fixed(60)) }
@@ -278,7 +278,7 @@ final class TableListAdapterTests: XCTestCase {
                         }
                     }
                     .refreshID(2)
-                    .refresh(when: .automatic)
+                    .refresh(when: .automatic, scope: .visible)
                     .contentTransition(.opacity(duration: 0.35))
                 }
                 .layout { TableLayout().rowHeight(.fixed(60)) }
@@ -337,7 +337,7 @@ final class TableListAdapterTests: XCTestCase {
                     cell.textValue = value
                 }
                 .refreshID(1)
-                .refresh(when: .refreshIDChanges)
+                .refresh(when: .refreshIDChanges, scope: .visible)
             }
             .layout { TableLayout().rowHeight(.fixed(60)) }
         }
@@ -354,7 +354,7 @@ final class TableListAdapterTests: XCTestCase {
                     cell.textValue = value
                 }
                 .refreshID(2)
-                .refresh(when: .refreshIDChanges)
+                .refresh(when: .refreshIDChanges, scope: .visible)
             }
             .layout { TableLayout().rowHeight(.fixed(60)) }
         }
@@ -1514,6 +1514,13 @@ final class TableListAdapterTests: XCTestCase {
     func testTableHeaderFooterRefreshIDUpdatesSummaryAndVisibleViews() {
         let tableView = UITableView(frame: CGRect(x: 0, y: 0, width: 320, height: 260), style: .plain)
         let adapter = TableListAdapter<Section>(tableView: tableView)
+        let window = UIWindow(frame: tableView.bounds)
+        let host = UIViewController()
+        window.rootViewController = host
+        host.view.addSubview(tableView)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
         var headerTitle = "Header 1"
         var footerTitle = "Footer 1"
 

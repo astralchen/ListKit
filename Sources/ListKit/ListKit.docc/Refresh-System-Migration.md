@@ -5,7 +5,17 @@ apply 级强制刷新选项。迁移后，普通 `apply` 只遵循各节点的�
 
 ## Row 刷新
 
-Collection Row 与 Table Row 使用 ``ListRowRefreshRule``：
+`Row`、`ProviderRow` 和 `TableRow` 共用 ``ListRowRefreshRule``。默认触发条件从 `.automatic` 改为
+`.refreshIDChanges`，默认范围从 `.visible` 改为 `.allMatching`，动作仍为 `.reconfigure(layout: .none)`。
+ListKit 通过 `NSDiffableDataSourceSnapshot.reconfigureItems(_:)` 标记版本变化的保留条目，
+由 UIKit 在提交快照时处理自适应尺寸。
+
+**迁移时请检查未设置 `refreshID` 的 Row。** 重复提交同一 ID 时，新的 model 和回调会写入描述树，
+已显示的 Cell 默认保留原内容。需要刷新时，声明 `.refreshID(model.version)` 或主动调用 `reconfigureRows`。
+若每次提交都应重配，显式指定 `.refresh(when: .everyApply)`。
+
+依赖 `configureVisibleCell`、`contentTransition` 或仅需高频更新可见 Cell 的调用方，应显式指定
+`.refresh(when: .automatic, scope: .visible)`。需要 ListKit 额外重测布局时可使用以下配置。
 
 ```swift
 Row(model: user, cell: UserCell.self) { cell, user, _ in

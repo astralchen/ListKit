@@ -208,6 +208,102 @@ import XCTest
         }
     }
 
+    func testUnversionedRowKeepsVisibleContentUntilExplicitReconfiguration() async throws {
+        let f = CollectionRefreshRegressionFixture()
+        defer { f.close() }
+        func section(_ value: Int, force: Bool = false) -> ListSection<Int> {
+            ListSection(0) {
+                let row = Row(0, model: value, cell: RefreshRegressionCell.self) { cell, model, _ in
+                    cell.value = model
+                }
+                if force { row.refresh(when: .everyApply) } else { row }
+            } layout: {
+                GridLayout(tracks: 1).itemMainAxisSize(.fixed(40))
+            }
+        }
+
+        await f.adapter.apply(transaction: .disabled) { section(1) }
+        f.collection.layoutIfNeeded()
+        let path = IndexPath(item: 0, section: 0)
+        let original = try XCTUnwrap(f.collection.cellForItem(at: path) as? RefreshRegressionCell)
+        let stable = await f.adapter.apply(transaction: .disabled) { section(2) }
+        XCTAssertEqual(stable.refreshMetrics.snapshotReconfiguredRowCount, 0)
+        XCTAssertEqual(stable.refreshMetrics.visibleReconfiguredRowCount, 0)
+        XCTAssertEqual(stable.refreshMetrics.reloadedRowCount, 0)
+        XCTAssertTrue(f.collection.cellForItem(at: path) === original)
+        XCTAssertEqual(original.value, 1)
+
+        let explicit = await f.adapter.reconfigureRows(forRowID: 0, transaction: .disabled)
+        XCTAssertEqual(explicit.refreshMetrics.snapshotReconfiguredRowCount, 1)
+        XCTAssertEqual(original.value, 2)
+
+        let forced = await f.adapter.apply(transaction: .disabled) { section(3, force: true) }
+        XCTAssertEqual(forced.refreshMetrics.snapshotReconfiguredRowCount, 1)
+        XCTAssertEqual(original.value, 3)
+    }
+
+    func testDefaultRefreshResizesEstimatedRowAndMovesFollowingCell() async throws {
+        let f = CollectionRefreshRegressionFixture()
+        defer { f.close() }
+        let middle = IndexPath(item: 1, section: 0)
+        let last = IndexPath(item: 2, section: 0)
+
+        for (index, height) in [CGFloat(40), 140, 40].enumerated() {
+            let summary = await f.adapter.apply(transaction: .disabled) {
+                ListSection(0) {
+                    for id in 0..<3 {
+                        let size: CGFloat = id == 1 ? height : 40
+                        Row(id, model: size, cell: RefreshRegressionSizingCell.self) { cell, value, _ in
+                            cell.measuredHeight = value
+                        }
+                        .refreshID(size)
+                    }
+                } layout: {
+                    GridLayout(tracks: 1).itemMainAxisSize(.estimated(60)).lineSpacing(20)
+                }
+            }
+            f.collection.layoutIfNeeded()
+            let cell = try XCTUnwrap(f.collection.cellForItem(at: middle))
+            let next = try XCTUnwrap(f.collection.cellForItem(at: last))
+            XCTAssertEqual(cell.frame.minY, 60, accuracy: 0.5)
+            XCTAssertEqual(cell.frame.height, height, accuracy: 0.5)
+            XCTAssertEqual(next.frame.minY - cell.frame.maxY, 20, accuracy: 0.5)
+            XCTAssertEqual(summary.refreshMetrics.snapshotReconfiguredRowCount, index == 0 ? 0 : 1)
+            XCTAssertEqual(summary.refreshMetrics.visibleReconfiguredRowCount, 0)
+        }
+    }
+
+    func testDefaultTableRefreshOnlyReconfiguresChangedIdentitiesIncludingOffscreenRows() async throws {
+        let f = TableRefreshRegressionFixture()
+        defer { f.close() }
+        func section(_ version: Int) -> TableSection<Int> {
+            TableSection(0) {
+                for id in 0...11 {
+                    let value = id == 0 || id == 11 ? version : 0
+                    TableRow(id, model: value, cell: RefreshRegressionTableCell.self) { cell, model, _ in
+                        cell.value = model
+                    }
+                    .refreshID(value)
+                }
+                TableRow(12, model: version, cell: RefreshRegressionTableCell.self) { cell, model, _ in
+                    cell.value = model
+                }
+            }
+            .layout { TableLayout().rowHeight(.fixed(40)) }
+        }
+
+        await f.adapter.apply(transaction: .disabled) { section(0) }
+        f.table.layoutIfNeeded()
+        XCTAssertNil(f.table.cellForRow(at: IndexPath(row: 11, section: 0)))
+        let changed = await f.adapter.apply(transaction: .disabled) { section(1) }
+        XCTAssertEqual(changed.refreshMetrics.snapshotReconfiguredRowCount, 2)
+        XCTAssertEqual(changed.refreshMetrics.visibleReconfiguredRowCount, 0)
+        let first = try XCTUnwrap(f.table.cellForRow(at: IndexPath(row: 0, section: 0)) as? RefreshRegressionTableCell)
+        XCTAssertEqual(first.value, 1)
+        let unchanged = await f.adapter.apply(transaction: .disabled) { section(1) }
+        XCTAssertEqual(unchanged.refreshMetrics.snapshotReconfiguredRowCount, 0)
+    }
+
     func testVisibleInvalidateRemeasuresCell() async throws {
         let f = CollectionRefreshRegressionFixture()
         defer { f.close() }

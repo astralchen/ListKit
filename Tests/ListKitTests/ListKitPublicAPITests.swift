@@ -63,6 +63,34 @@ final class ListKitPublicAPITests: XCTestCase {
         }
     }
 
+    func testDefaultRowRulesUseSnapshotReconfiguration() {
+        let expected = ListRowRefreshRule(
+            trigger: .refreshIDChanges, scope: .allMatching, action: .reconfigure(layout: .none)
+        )
+        XCTAssertEqual(ListRowRefreshRule(), expected)
+        XCTAssertEqual(ListRowRefreshRule.automatic, ListRowRefreshRule(trigger: .automatic))
+
+        let row = Row(0, model: 0, cell: UICollectionViewCell.self) { _, _, _ in }
+        let provider = ProviderRow(1, cell: UICollectionViewCell.self) { _, _, _ in UICollectionViewCell() }
+        let tableRow = TableRow(0, model: 0, cell: UITableViewCell.self) { _, _, _ in }
+        let collection = ListSection(0) {
+            row
+            provider
+        }
+        let table = TableSection(0) { tableRow }
+        XCTAssertEqual(collection.rows.map(\.refreshRule), [expected, expected])
+        XCTAssertEqual(table.rows.map(\.refreshRule), [expected])
+
+        let forced = ListSection(0) {
+            row.refresh(when: .everyApply)
+            provider.refresh(when: .everyApply)
+        }
+        let forcedTable = TableSection(0) { tableRow.refresh(when: .everyApply) }
+        let rule = ListRowRefreshRule(trigger: .everyApply, scope: .allMatching)
+        XCTAssertEqual(forced.rows.map(\.refreshRule), [rule, rule])
+        XCTAssertEqual(forcedTable.rows.map(\.refreshRule), [rule])
+    }
+
     func testRefreshRulesGroupsAndDescriptionStorageArePublic() {
         let rowRule = ListRowRefreshRule(
             trigger: .refreshIDChanges,

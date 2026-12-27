@@ -6,6 +6,13 @@ struct ListCellMeasurement {
     let configure: @MainActor (UICollectionViewCell, ListContext) -> Void
 }
 
+extension AnyListRow {
+    /// 同一版本仍要求重配时，离屏测量也需使用本次提交的内容。
+    var remeasuresOnEveryApply: Bool {
+        refreshRule.trigger.shouldRefresh(newRefreshID: refreshID, oldRefreshID: refreshID)
+    }
+}
+
 @MainActor
 final class ListCellMeasurementCache: NSObject {
     private struct Key: Hashable {
@@ -41,12 +48,17 @@ final class ListCellMeasurementCache: NSObject {
         host.view.subviews.forEach { $0.removeFromSuperview() }
     }
 
-    /// 只在接受新一轮 apply 后调用。无内容版本的 Row 每轮重新测量；移除的数据立即释放缓存。
+    func invalidate(where matches: (AnyListIdentity) -> Bool) {
+        sizes = sizes.filter { !matches($0.key.identity) }
+    }
+
+    /// 仅保留仍存在且版本未变的条目，包括未提供版本的默认 Row。
     func synchronize(rows: [AnyListRow], reload: Bool) {
         if reload { clear(); return }
-        let versions = Dictionary(rows.map { ($0.identity, $0.refreshID) }, uniquingKeysWith: { _, new in new })
+        let versions = Dictionary(rows.lazy.filter { !$0.remeasuresOnEveryApply }
+            .map { ($0.identity, $0.refreshID) }, uniquingKeysWith: { _, new in new })
         sizes = sizes.filter { key, entry in
-            guard let version = versions[key.identity], let version else { return false }
+            guard let version = versions[key.identity] else { return false }
             return entry.version == version
         }
         let types = Set(rows.map { $0.identity.presentationID })

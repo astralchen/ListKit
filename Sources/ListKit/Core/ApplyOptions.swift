@@ -338,9 +338,9 @@ public enum ListRowRefreshAction: Equatable, Sendable {
 
 /// 条目内容刷新的触发条件、目标范围与执行动作。
 public struct ListRowRefreshRule: Equatable, Sendable {
-    /// 应用列表更新时触发内容刷新的条件，默认为 `automatic`。
+    /// 应用列表更新时触发内容刷新的条件。默认仅在 `refreshID` 变化时刷新。
     public var trigger: ListRefreshTrigger
-    /// 满足刷新条件后参与更新的条目范围，默认为当前可见条目。
+    /// 满足刷新条件后参与更新的条目范围，默认为全部匹配条目。
     public var scope: ListRefreshScope
     /// 刷新条目所采用的生命周期，默认重配内容而不额外使布局失效。
     public var action: ListRowRefreshAction
@@ -348,12 +348,12 @@ public struct ListRowRefreshRule: Equatable, Sendable {
     /// 创建条目的内容刷新规则。
     ///
     /// - Parameters:
-    ///   - trigger: 刷新触发条件，默认为 `automatic`。
-    ///   - scope: 刷新范围，默认为 `visible`。
+    ///   - trigger: 默认为 `refreshIDChanges`。同一条目未设置版本时，重复提交不会重配。
+    ///   - scope: 刷新范围，默认为 `allMatching`，由差异快照重配匹配条目。
     ///   - action: 执行动作，默认重配内容且不额外使布局失效。
     public init(
-        trigger: ListRefreshTrigger = .automatic,
-        scope: ListRefreshScope = .visible,
+        trigger: ListRefreshTrigger = .refreshIDChanges,
+        scope: ListRefreshScope = .allMatching,
         action: ListRowRefreshAction = .reconfigure(layout: .none)
     ) {
         self.trigger = trigger
@@ -361,8 +361,8 @@ public struct ListRowRefreshRule: Equatable, Sendable {
         self.action = action
     }
 
-    /// 使用自动触发、可见范围和无额外布局失效的内容重配规则。
-    public static let automatic = ListRowRefreshRule()
+    /// 显式选择自动触发。未设置 `refreshID` 时每次提交都重配，设置后仅在版本变化时重配。
+    public static let automatic = ListRowRefreshRule(trigger: .automatic)
 }
 
 /// Supplementary 内容刷新时使用的 UIKit 生命周期。
