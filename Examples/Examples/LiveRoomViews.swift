@@ -11,9 +11,7 @@ final class CapsuleLabel: UILabel {
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.masksToBounds = true
-        if #available(iOS 13.0, *) {
-            layer.cornerCurve = .continuous
-        }
+        layer.cornerCurve = .continuous
     }
 
     required init?(coder: NSCoder) {
@@ -526,17 +524,11 @@ final class RoomActivityTitleCell: UICollectionViewCell {
                 self?.selectFilter(filter)
             }
         }
-        let options: UIMenu.Options
-        if #available(iOS 15.0, *) {
-            options = .singleSelection
-        } else {
-            options = []
-        }
         filterButton.menu = UIMenu(
             title: "Show",
             image: nil,
             identifier: nil,
-            options: options,
+            options: .singleSelection,
             children: actions
         )
     }
@@ -1238,9 +1230,10 @@ final class AdminEventTableCell: UITableViewCell {
     }
 }
 
-final class AdminHeaderView: UITableViewHeaderFooterView {
+final class AdminSectionView: UITableViewHeaderFooterView {
     private let titleLabel = UILabel()
-    private let detailLabel = UILabel()
+    private let countLabel = UILabel()
+    private let tapLabel = UILabel()
 
     override init(reuseIdentifier: String?) {
         super.init(reuseIdentifier: reuseIdentifier)
@@ -1254,35 +1247,43 @@ final class AdminHeaderView: UITableViewHeaderFooterView {
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
 
-        detailLabel.font = UIFont.preferredFont(forTextStyle: .caption1)
-        detailLabel.adjustsFontForContentSizeCategory = true
-        detailLabel.textColor = .secondaryLabel
-        detailLabel.textAlignment = .right
+        countLabel.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        countLabel.adjustsFontForContentSizeCategory = true
+        countLabel.textColor = .secondaryLabel
 
-        let stack = UIStackView(arrangedSubviews: [titleLabel, detailLabel])
+        tapLabel.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        tapLabel.adjustsFontForContentSizeCategory = true
+        tapLabel.textColor = .tintColor
+        tapLabel.numberOfLines = 0
+        tapLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, countLabel, UIView(), tapLabel])
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 12
+        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
 
         NSLayoutConstraint.activate([
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
             stack.topAnchor.constraint(equalTo: contentView.layoutMarginsGuide.topAnchor),
             stack.bottomAnchor.constraint(equalTo: contentView.layoutMarginsGuide.bottomAnchor)
         ])
-
-        accessibilityIdentifier = "moderation-header"
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(title: String, detail: String) {
-        titleLabel.text = title
-        detailLabel.text = detail
+    func configure(_ content: AdminSectionContent) {
+        let role = content.role.rawValue
+        titleLabel.text = content.role == .header ? "Admin Events" : "Selected"
+        countLabel.text = String(content.count)
+        tapLabel.text = content.taps == 0 ? "Tap \(role)" : "\(role.capitalized) taps: \(content.taps)"
+        accessibilityIdentifier = "moderation-\(role)"
+        tapLabel.accessibilityIdentifier = "moderation-\(role)-taps"
     }
 }
 

@@ -7,19 +7,69 @@ import XCTest
     func testExplicitKindsAndWrappersPreserveIdentityAndRefreshMetadata() {
         // Explicit kinds are passed through verbatim, without generated defaults.
         for kind in ["title", "app.title", UICollectionView.elementKindSectionHeader] {
-            let original = Supplementary(kind, elementID: "title", view: UICollectionReusableView.self) { _, _ in }
-                .refreshID(7)
-            let direct: ListSectionSupplementary<Int> = SectionSupplementary(
-                UICollectionReusableView.self, kind: kind, elementID: "title"
-            ) { _, _ in }.refreshID(7)
-            let wrapped: ListSectionSupplementary<Int> = SectionSupplementary(original)
+            let original = Supplementary("title", kind: kind, view: UICollectionReusableView.self) { _, _ in }
+                .refresh(id: 7)
+            let direct: ListSectionSupplementary<Int, UICollectionReusableView> = SectionSupplementary(
+                "title", kind: kind, view: UICollectionReusableView.self
+            ) { _, _ in }.refresh(id: 7)
+            let wrapped: ListSectionSupplementary<Int, UICollectionReusableView> = SectionSupplementary(original)
+            let provider = ProviderSupplementary("title", kind: kind, view: UICollectionReusableView.self) {
+                _, _, _ in UICollectionReusableView()
+            }.refresh(id: 7)
             let expected = original.eraseToAnySupplementary(sectionID: 42)
-            for migrated in [direct, wrapped] {
+            XCTAssertEqual(expected.identity.rowID, AnyListID("title"))
+            XCTAssertEqual(expected.refreshRule.id, AnyListID(7))
+            for migrated in [direct, wrapped, SectionSupplementary(provider)] {
                 let actual = migrated.makeSupplementary(sectionID: 42)
                 XCTAssertEqual(actual.kind, kind)
                 XCTAssertEqual(actual.identity, expected.identity)
-                XCTAssertEqual(actual.refreshID, expected.refreshID)
+                XCTAssertEqual(actual.refreshRule.id, expected.refreshRule.id)
                 XCTAssertEqual(actual.refreshRule, expected.refreshRule)
+            }
+        }
+    }
+
+    func testSupplementaryModelIDsAndCallbacksMatchRows() {
+        struct Account: Identifiable {
+            let id = 7
+            let name = "Ada"
+        }
+        let account = Account()
+        let key: KeyPath<Account, String> = \.name
+        let view = UICollectionReusableView.self
+        let configure: @MainActor (UICollectionReusableView, Account, ListContext) -> Void = { view, model, context in
+            view.accessibilityLabel = model.name
+            XCTAssertEqual(context.itemID, context.identity.rowID)
+        }
+        let direct: [ListSectionSupplementary<Int, UICollectionReusableView>] = [
+            SectionSupplementary(9, model: account, kind: "title", view: view, configure: configure),
+            SectionSupplementary(model: account, id: key, kind: "title", view: view, configure: configure),
+            SectionSupplementary(model: account, id: { $0.id + 1 }, kind: "title", view: view, configure: configure),
+            SectionSupplementary(model: account, kind: "title", view: view, configure: configure)
+        ]
+        let wrapped: [ListSectionSupplementary<Int, UICollectionReusableView>] = [
+            SectionSupplementary(Supplementary(9, model: account, kind: "title", view: view, configure: configure)),
+            SectionSupplementary(Supplementary(model: account, id: key, kind: "title", view: view, configure: configure)),
+            SectionSupplementary(Supplementary(model: account, id: { $0.id + 1 }, kind: "title", view: view, configure: configure)),
+            SectionSupplementary(Supplementary(model: account, kind: "title", view: view, configure: configure))
+        ]
+        let rows = ListSection(0) {
+            Row(9, model: account, cell: UICollectionViewCell.self) { _, _, _ in }
+            Row(model: account, id: key, cell: UICollectionViewCell.self) { _, _, _ in }
+            Row(model: account, id: { $0.id + 1 }, cell: UICollectionViewCell.self) { _, _, _ in }
+            Row(model: account, cell: UICollectionViewCell.self) { _, _, _ in }
+        }.rows
+        let collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+        for declarations in [direct, wrapped] {
+            for (index, declaration) in declarations.enumerated() {
+                let element = declaration.refresh(id: "v2").makeSupplementary(sectionID: 0)
+                XCTAssertEqual(element.identity.rowID, rows[index].identity.rowID)
+                XCTAssertEqual(element.refreshRule.id, AnyListID("v2"))
+                let context = ListContext(identity: element.identity, indexPath: IndexPath(item: 0, section: 0),
+                                          collectionView: collection) { _, _ in }
+                let instance = UICollectionReusableView()
+                element.configureVisibleView?(instance, context)
+                XCTAssertEqual(instance.accessibilityLabel, account.name)
             }
         }
     }
@@ -27,10 +77,10 @@ import XCTest
     func testDefaultElementIdentityAgreesAcrossDeclarationsAndDiffersFromExplicitID() {
         let kind = "badge"
         let view = UICollectionReusableView.self
-        let direct: ListSectionSupplementary<Int> = SectionSupplementary(view, kind: kind) { _, _ in }
-        let typed = Supplementary(kind, view: view) { _, _ in }
-        let provider = ProviderSupplementary(kind, view: view) { _, _, _, _ in UICollectionReusableView() }
-        let explicit: ListSectionSupplementary<Int> = SectionSupplementary(view, kind: kind, elementID: kind) { _, _ in }
+        let direct: ListSectionSupplementary<Int, UICollectionReusableView> = SectionSupplementary(kind: kind, view: view) { _, _ in }
+        let typed = Supplementary(kind: kind, view: view) { _, _ in }
+        let provider = ProviderSupplementary(kind: kind, view: view) { _, _, _, _ in UICollectionReusableView() }
+        let explicit: ListSectionSupplementary<Int, UICollectionReusableView> = SectionSupplementary(kind, kind: kind, view: view) { _, _ in }
         let identity = direct.makeSupplementary(sectionID: 1).identity
         XCTAssertNotNil(identity.rowID.typed(DefaultSupplementaryID.self))
         XCTAssertEqual(identity, typed.eraseToAnySupplementary(sectionID: 1).identity)
@@ -52,7 +102,7 @@ import XCTest
             }
         } supplementaries: {
             for kind in kinds {
-                SectionSupplementary(UICollectionReusableView.self, kind: kind, elementID: "same-content-id") { _, _ in }
+                SectionSupplementary("same-content-id", kind: kind, view: UICollectionReusableView.self) { _, _ in }
             }
         }
         XCTAssertTrue(ListDiagnostics.validate([section]).isEmpty)
@@ -73,7 +123,7 @@ import XCTest
                 }
             } supplementaries: {
                 SectionSupplementary(
-                    ProviderSupplementary("shared", view: UICollectionReusableView.self) { _, _, _ in
+                    ProviderSupplementary(kind: "shared", view: UICollectionReusableView.self) { _, _, _ in
                         receivedSections.append(sectionID)
                         return UICollectionReusableView()
                     })
@@ -109,7 +159,7 @@ import XCTest
     }
 
     func testRemovingLegacyPrefixesReplacesViewsAndSubsequentRefreshReusesNewHeader() async throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -136,9 +186,9 @@ import XCTest
                 }
             } supplementaries: {
                 if present {
-                    SectionSupplementary(KindMigrationHeader.self, kind: headerKind) { view, _ in
+                    SectionSupplementary(kind: headerKind, view: KindMigrationHeader.self) { view, _ in
                         view.version = version
-                    }.refreshID(version)
+                    }.refresh(id: version)
                 }
             } decorations: {
                 if present { SectionDecoration(KindMigrationDecoration.self, kind: decorationKind) }
@@ -191,7 +241,7 @@ import XCTest
         collection.layoutIfNeeded()
         XCTAssertTrue(collection.supplementaryView(forElementKind: "title", at: index) === header)
         XCTAssertEqual(header.version, 2)
-        XCTAssertEqual(refreshed.supplementaryRefreshIDChangedCount, 1)
+        XCTAssertEqual(refreshed.supplementaryIDChangedCount, 1)
         XCTAssertEqual(adapter.layoutInvalidationGeneration, migratedGeneration)
 
         await adapter.apply(options: .init(transaction: .disabled)) {

@@ -302,6 +302,21 @@ extension ListSectionGridLayout {
 
 /// 将已解析的网格几何信息转换为 UIKit 布局对象，并提供轨道分配算法。
 @MainActor enum ListGridLayoutBuilder {
+    /// 使用一个模板重复生成子项，保留附属视图所属的条目索引。
+    static func repeatingGroup(
+        horizontal: Bool, size: NSCollectionLayoutSize, item: NSCollectionLayoutItem, count: Int
+    ) -> NSCollectionLayoutGroup {
+        if #available(iOS 16.0, *) {
+            return horizontal
+                ? .horizontal(layoutSize: size, repeatingSubitem: item, count: count)
+                : .vertical(layoutSize: size, repeatingSubitem: item, count: count)
+        } else {
+            return horizontal
+                ? .horizontal(layoutSize: size, subitem: item, count: count)
+                : .vertical(layoutSize: size, subitem: item, count: count)
+        }
+    }
+
     /// 先构建单行轨道组，再沿主轴组合多行，最后应用对齐、内边距与滚动行为。
     static func makeSection(
         configuration: ListSectionGridLayout, geometry g: ListSectionGridLayout.Geometry,
@@ -348,10 +363,7 @@ extension ListSectionGridLayout {
                 cross: crossDimension(g.crossExtent))
             let unit: NSCollectionLayoutGroup
             if !supplementaries.isEmpty {
-                unit =
-                    vertical
-                    ? .horizontal(layoutSize: unitSize, subitem: items[0], count: items.count)
-                    : .vertical(layoutSize: unitSize, subitem: items[0], count: items.count)
+                unit = repeatingGroup(horizontal: vertical, size: unitSize, item: items[0], count: items.count)
             } else {
                 unit =
                     vertical
@@ -378,10 +390,7 @@ extension ListSectionGridLayout {
                 let contentSize = layoutSize(
                     main: g.estimatedGroup ? .estimated(contentExtent) : .absolute(contentExtent),
                     cross: crossDimension(g.crossExtent))
-                let repeated: NSCollectionLayoutGroup =
-                    vertical
-                    ? .vertical(layoutSize: contentSize, subitem: unit, count: g.count)
-                    : .horizontal(layoutSize: contentSize, subitem: unit, count: g.count)
+                let repeated = repeatingGroup(horizontal: !vertical, size: contentSize, item: unit, count: g.count)
                 repeated.interItemSpacing = .fixed(configuration.lineSpacing)
                 if remainder > 0.001 {
                     repeated.edgeSpacing = .init(

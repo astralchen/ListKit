@@ -16,10 +16,51 @@ struct ListRowDropTarget {
     }
 }
 
+@MainActor
+protocol ListDragDropCell: UIView {
+    var contentView: UIView { get }
+}
+
+extension UICollectionViewCell: ListDragDropCell {}
+extension UITableViewCell: ListDragDropCell {}
+
+protocol ListDragDropRow {
+    var identity: AnyListIdentity { get }
+    var dragProvider: (@MainActor () -> NSItemProvider)? { get }
+    var dropTarget: ListRowDropTarget? { get }
+    var moveHandler: (@MainActor (IndexPath, IndexPath) -> Void)? { get }
+}
+
+extension AnyListRow: ListDragDropRow {}
+extension AnyTableRow: ListDragDropRow {}
+
+/// 仅管理 ListKit 安装的交互。原生代理可分别接管拖出或放入。
+@MainActor
+final class ListRowDragDropBindings {
+    private var bindings: [ObjectIdentifier: ListRowDragDrop] = [:]
+    var isEmpty: Bool { bindings.isEmpty }
+
+    func configure(
+        on cell: any ListDragDropCell, row: (any ListDragDropRow)?,
+        allowsDrag: Bool, allowsDrop: Bool
+    ) {
+        let key = ObjectIdentifier(cell)
+        let provider = allowsDrag ? row?.dragProvider : nil
+        let target = allowsDrop ? row?.dropTarget : nil
+        if bindings[key]?.identity != row?.identity || (provider == nil && target == nil) {
+            bindings.removeValue(forKey: key)?.configure(provider: nil, target: nil)
+        }
+        guard let row, provider != nil || target != nil else { return }
+        let interaction = bindings[key] ?? ListRowDragDrop(cell: cell, identity: row.identity)
+        bindings[key] = interaction
+        interaction.configure(provider: provider, target: target, reorderable: row.moveHandler != nil)
+    }
+}
+
 /// 交互随 cell 存活。UIKit 可以在更新 contentConfiguration 时替换 contentView。
 @MainActor
-final class CollectionRowDragDrop: NSObject, UIDragInteractionDelegate, UIDropInteractionDelegate {
-    private weak var cell: UICollectionViewCell?
+final class ListRowDragDrop: NSObject, UIDragInteractionDelegate, UIDropInteractionDelegate {
+    private weak var cell: (any ListDragDropCell)?
     private var drag: UIDragInteraction?
     private var drop: UIDropInteraction?
     private var provider: (@MainActor () -> NSItemProvider)?
@@ -28,7 +69,7 @@ final class CollectionRowDragDrop: NSObject, UIDragInteractionDelegate, UIDropIn
     private var notify: (@MainActor (Bool) -> Void)?
     let identity: AnyListIdentity
 
-    init(cell: UICollectionViewCell, identity: AnyListIdentity) {
+    init(cell: any ListDragDropCell, identity: AnyListIdentity) {
         self.cell = cell
         self.identity = identity
     }
@@ -76,7 +117,7 @@ final class CollectionRowDragDrop: NSObject, UIDragInteractionDelegate, UIDropIn
         return dragItems(at: point, in: cell)
     }
 
-    private func dragItems(at point: CGPoint, in cell: UICollectionViewCell) -> [UIDragItem] {
+    private func dragItems(at point: CGPoint, in cell: any ListDragDropCell) -> [UIDragItem] {
         // accessory 位于 contentView 之外，其拖动继续交由系统排序手柄处理。
         let content = cell.contentView
         guard let provider, content.bounds.contains(content.convert(point, from: cell)) else { return [] }

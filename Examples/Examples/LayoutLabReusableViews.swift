@@ -73,7 +73,8 @@ final class LayoutLabHeader: UICollectionReusableView {
         addSubview(label)
         isAccessibilityElement = true
     }
-    func configure(text: String, identifier: String) {
+    func configure(text: String, identifier: String, isButton: Bool = false) {
+        accessibilityTraits = isButton ? .button : .staticText
         label.text = text
         accessibilityLabel = text
         accessibilityIdentifier = identifier

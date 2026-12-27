@@ -169,7 +169,13 @@ final class NativeCollectionIndicatorViewController: UIViewController, UICollect
             return UICollectionViewCompositionalLayout.list(using: list)
         }
         let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .fractionalHeight(1)))
-        let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(72)), subitem: item, count: 3)
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(72))
+        let group: NSCollectionLayoutGroup
+        if #available(iOS 16.0, *) {
+            group = .horizontal(layoutSize: size, repeatingSubitem: item, count: 3)
+        } else {
+            group = .horizontal(layoutSize: size, subitem: item, count: 3)
+        }
         group.interItemSpacing = .fixed(8)
         let section = NSCollectionLayoutSection(group: group)
         section.interGroupSpacing = 8

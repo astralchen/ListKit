@@ -4,6 +4,30 @@ import UIKit
 
 @MainActor
 final class CollectionSectionIndexTests: XCTestCase {
+    func testRefreshSectionIndexTitlesRestoresBoundIndexWithoutReloadingItems() async {
+        let view = UICollectionView(frame: CGRect(x: 0, y: 0, width: 320, height: 180),
+                                    collectionViewLayout: UICollectionViewFlowLayout())
+        let adapter = CollectionListAdapter<Int>(collectionView: view)
+        let index = CollectionSectionIndexView()
+        adapter.sectionIndexView = index
+        var configurations = 0
+        await adapter.apply(transaction: .disabled) {
+            ListSection(0) {
+                Row(1, model: (), cell: UICollectionViewListCell.self) { _, _, _ in configurations += 1 }
+            }.indexTitle("A")
+        }
+        view.layoutIfNeeded()
+        let baseline = configurations
+        index.update(titles: [], selection: nil)
+        let result = await adapter.refresh(.sectionIndexTitles, transaction: .disabled)
+        XCTAssertEqual(index.titles, ["A"])
+        XCTAssertFalse(index.isHidden)
+        XCTAssertEqual(configurations, baseline)
+        XCTAssertEqual(result.matchedTargetCount, 1)
+        XCTAssertEqual(result.refreshMetrics, .zero)
+        XCTAssertFalse(result.animation.layoutInvalidated)
+    }
+
     func testGeometryClampsDraggingAndAccessibilitySelectsInOrder() {
         let index = CollectionSectionIndexView(frame: CGRect(x: 0, y: 0, width: 44, height: 200))
         var selections: [Int] = []

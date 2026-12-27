@@ -11,20 +11,30 @@ diffable snapshot、可见内容配置、布局重测量、滚动、动画、取
 
 - ``ListSection``
 - ``Row``
+- ``ProviderRow``
 - ``RowGroup``
 - ``TableSection``
 - ``TableRow``
+- ``TableProviderRow``
 - ``TableRowGroup``
 
-### 声明刷新
+### 事件与附属视图
 
+- ``ListEventContext``
+- ``ListContext``
+- ``TableListContext``
+- ``ListSupplementaryRole``
+- ``ListDisplayLifecycle``
+
+### 声明刷新与定向刷新
+
+- ``ListRefreshConfigurable``
 - ``ListRefreshTrigger``
 - ``ListRefreshScope``
 - ``ListRefreshLayoutPolicy``
-- ``ListRowRefreshAction``
-- ``ListRowRefreshRule``
-- ``ListSupplementaryRefreshAction``
-- ``ListSupplementaryRefreshRule``
+- ``ListRefreshAction``
+- ``ListRefreshRule``
+- ``ListRefreshTarget``
 
 ### Table 布局
 

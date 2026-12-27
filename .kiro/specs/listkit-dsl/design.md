@@ -29,12 +29,12 @@ adapter.apply(animatingDifferences: false) {
                 Row(model: user, cell: VIPUserCell.self) { cell, user, context in
                     cell.configure(user)
                 }
-                .refreshID(user.profileVersion)
+                .refresh(id: user.profileVersion)
             } else {
                 Row(model: user, cell: NormalUserCell.self) { cell, user, context in
                     cell.configure(user)
                 }
-                .refreshID(user.profileVersion)
+                .refresh(id: user.profileVersion)
             }
         }
     }
@@ -73,12 +73,12 @@ Row 的展示身份是：
 sectionID + rowID + ObjectIdentifier(Cell.self) + variant
 ```
 
-`refreshID` 不参与 identity。原因是：数据变了通常只需要刷新同一个展示节点；只有 `rowID + Cell.self + variant` 变化时，才代表“这是另一个 UI 节点”，应交给 diffable 做 delete + insert。
+`refreshRule.id` 不参与 identity。原因是：数据变了通常只需要刷新同一个展示节点；只有 `rowID + Cell.self + variant` 变化时，才代表“这是另一个 UI 节点”，应交给 diffable 做 delete + insert。
 
 刷新策略：
 
 - `.automatic + .visible`：默认策略。identity 不变时只重配可见 cell。
-- `.refreshIDChanges`：`refreshID` 变化时触发刷新，再由 Row 的 `refresh action` 分流到 `reconfigureItems` 或 `reloadItems`。
+- `.idChanges`：`refreshRule.id` 变化时触发刷新，再由 Row 的 `refresh action` 分流到 `reconfigureItems` 或 `reloadItems`。
 - `.never`：identity 不变时不主动刷新。
 - `.everyApply + .visible`：每次 apply 后重配可见 cell。
 
@@ -137,7 +137,7 @@ adapter.apply { ... }
 - closure id 支持 fallback identity。
 - 单个 `Identifiable` model 自动使用 `model.id`。
 - 单个普通 model 支持 keyPath id。
-- `Cell.self` 参与 identity，`refreshID` 独立于 identity。
+- `Cell.self` 参与 identity，`refreshRule.id` 独立于 identity。
 - `.variant(...)` 改变 identity。
 - 可见 cell 重配。
 - Header tap 和自定义事件分发。

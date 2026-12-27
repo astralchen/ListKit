@@ -75,10 +75,19 @@ open class UICollectionViewCompositionalSeparatorLayout: UICollectionViewComposi
         didSet { invalidateLayout() }
     }
 
-    /// 分隔线高度，单位为点；初始化时默认取 `1 / UIScreen.main.scale`。
-    /// 默认值不会随后续窗口或显示器 scale 变化自动重算。
-    open var separatorHeight: CGFloat = 1.0 / UIScreen.main.scale {
-        didSet { invalidateLayout() }
+    private var explicitSeparatorHeight: CGFloat?
+
+    /// 分隔线高度，单位为点。默认使用当前列表显示环境中的一个物理像素。
+    open var separatorHeight: CGFloat {
+        get {
+            if let explicitSeparatorHeight { return explicitSeparatorHeight }
+            let scale = collectionView?.traitCollection.displayScale ?? UITraitCollection.current.displayScale
+            return 1 / max(scale, 1)
+        }
+        set {
+            explicitSeparatorHeight = newValue
+            invalidateLayout()
+        }
     }
 
     /// 使用单个 section 创建 layout。

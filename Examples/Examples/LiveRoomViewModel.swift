@@ -12,6 +12,27 @@ enum LiveRoomCollectionEvent: ListEvent {
     case activateCapability(String)
 }
 
+/// 两种 adapter 的附属视图共用同一个手势处理函数。
+struct DemoSupplementaryTap: ListEvent {
+    let role: ListSupplementaryRole
+
+    @MainActor static func send(_ context: any ListEventContext) {
+        guard let role = context.supplementaryRole else { return }
+        context.send(Self(role: role))
+    }
+}
+
+enum AdminSectionRole: String {
+    case header
+    case footer
+}
+
+struct AdminSectionContent: Hashable, Sendable {
+    let role: AdminSectionRole
+    let count: Int
+    let taps: Int
+}
+
 enum LiveRoomAdminEvent: ListEvent {
     case selectionChanged(String, Bool)
     case resolve(String)
@@ -29,6 +50,7 @@ final class LiveRoomViewModel {
 
     private var state: LiveRoomState
     private var selectedStudioModeIndex = 0
+    private var sectionTaps: [AdminSectionRole: Int] = [:]
 
     init(state: LiveRoomState = .sample()) {
         self.state = state
@@ -229,6 +251,7 @@ final class LiveRoomViewModel {
             state.pendingScrollMessageID = nil
         case .resetDemo:
             state = .sample()
+            sectionTaps.removeAll()
             selectedStudioModeIndex = 0
         }
     }
@@ -301,7 +324,7 @@ final class LiveRoomViewModel {
         state.diagnostics.deletedRowCount = summary.deletedRowCount
         state.diagnostics.movedRowCount = summary.movedRowCount
         state.diagnostics.keptRowCount = summary.keptRowCount
-        state.diagnostics.rowRefreshIDChangedCount = summary.rowRefreshIDChangedCount
+        state.diagnostics.rowIDChangedCount = summary.rowIDChangedCount
         state.diagnostics.visibleReconfiguredRowCount =
             summary.refreshMetrics.visibleReconfiguredRowCount
         state.diagnostics.contentTransitionCount = summary.animation.contentTransitionCount
@@ -310,11 +333,11 @@ final class LiveRoomViewModel {
         state.diagnostics.diagnosticsIssueCount = summary.diagnosticsIssues.count
     }
 
-    func recordPrefetch(itemCount: Int, cancelled: Bool = false) {
+    func recordPrefetch(rowCount: Int, cancelled: Bool = false) {
         if cancelled {
-            state.diagnostics.cancelledPrefetchItemCount += itemCount
+            state.diagnostics.cancelledPrefetchRowCount += rowCount
         } else {
-            state.diagnostics.prefetchedItemCount += itemCount
+            state.diagnostics.prefetchedRowCount += rowCount
         }
     }
 
@@ -432,7 +455,7 @@ final class LiveRoomViewModel {
     private var studioModeSummary: String {
         switch selectedStudioModeIndex {
         case 1:
-            return "Gift mode highlights selected items and refreshID-driven reconfigure behavior."
+            return "Gift mode shows how .refresh(id:) updates gifts when their selection changes."
         case 2:
             return "Log mode focuses on swipe actions, context menus, and table selection."
         default:
@@ -462,7 +485,7 @@ final class LiveRoomViewModel {
                     context.send(LiveRoomCollectionEvent.studioModeChanged(index))
                 }
             }
-            .refreshID(model)
+            .refresh(id: model)
         } layout: {
             GridLayout(tracks: 1)
                 .itemMainAxisSize(.fixed(274))
@@ -477,8 +500,7 @@ final class LiveRoomViewModel {
                 cell, model, _ in
                 cell.configure(model)
             }
-            .refreshID(statusViewModel.refreshVersion)
-            .refresh(when: .refreshIDChanges, scope: .allMatching)
+            .refresh(id: statusViewModel.refreshVersion)
         } layout: {
             GridLayout(tracks: 1)
                 .itemMainAxisSize(.fixed(112))
@@ -537,7 +559,7 @@ final class LiveRoomViewModel {
                 Row(root.id, model: root, cell: UICollectionViewListCell.self) { cell, capability, _ in
                     Self.configureCapabilityCell(cell, capability: capability)
                 }
-                .refreshID(root)
+                .refresh(id: root)
                 .focusable()
                 .outlineDisclosure()
                 .outlineAnimation(.automatic),
@@ -547,7 +569,7 @@ final class LiveRoomViewModel {
                     Row(model: capability, cell: UICollectionViewListCell.self) { cell, capability, _ in
                         Self.configureCapabilityCell(cell, capability: capability)
                     }
-                    .refreshID(capability)
+                    .refresh(id: capability)
                     .focusable()
                     .selectionFollowsFocus()
                     .springLoadingEnabled()
@@ -664,7 +686,7 @@ final class LiveRoomViewModel {
                     context.send(LiveRoomCollectionEvent.roomActivityFilterChanged(filter))
                 }
             }
-            .refreshID(model)
+            .refresh(id: model)
         } layout: {
             GridLayout(tracks: 1)
                 .itemMainAxisSize(.fixed(42))
@@ -704,8 +726,7 @@ final class LiveRoomViewModel {
             Row(LiveRoomRowID.status, model: model, cell: LiveRoomStatusCell.self) { cell, model, _ in
                 cell.configure(model)
             }
-            .refreshID(model.refreshVersion)
-            .refresh(when: .refreshIDChanges, scope: .allMatching)
+            .refresh(id: model.refreshVersion)
             .selectionDisabled()
         } layout: {
             GridLayout(tracks: 1)
@@ -723,7 +744,7 @@ final class LiveRoomViewModel {
             micSeatsLayout
         }
         .supplementaries {
-            micSeatsHeader(refreshID: state.micSeats.map(\.refreshToken).joined(separator: "|"))
+            micSeatsHeader(version: state.micSeats.map(\.refreshToken).joined(separator: "|"))
         }
         .decorations {
             SectionDecoration(LiveSectionBackgroundView.self, kind: Self.micCardKind)
@@ -736,7 +757,7 @@ final class LiveRoomViewModel {
             let row = Row(model: seat, cell: MicSeatCell.self) { cell, seat, _ in
                 cell.configure(seat)
             }
-            .refreshID(seat.refreshToken)
+            .refresh(id: seat.refreshToken)
             .selected(seat.isSpeaking)
             .focusable()
             .selectionFollowsFocus()
@@ -777,14 +798,14 @@ final class LiveRoomViewModel {
         }
     }
 
-    private func micSeatsHeader(refreshID: String) -> ListSectionSupplementary<LiveRoomSection> {
+    private func micSeatsHeader(version: String) -> ListSectionSupplementary<LiveRoomSection, SectionHeaderView> {
         SectionSupplementary(
-            SectionHeaderView.self,
-            kind: Self.micTitleKind
+            kind: Self.micTitleKind,
+            view: SectionHeaderView.self
         ) { view, _ in
             view.configure(title: "Mic seats", detail: "Tap a seat to move speaking focus")
         }
-        .refreshID(refreshID)
+        .refresh(id: version)
     }
 
     private func makeMessagesSection() -> ListSection<LiveRoomSection> {
@@ -807,8 +828,7 @@ final class LiveRoomViewModel {
             Row(model: message, cell: LiveMessageCell.self) { cell, message, _ in
                 cell.configure(message)
             }
-            .refreshID(message.refreshToken)
-            .refresh(when: .automatic, scope: .visible)
+            .refresh(id: message.refreshToken, when: .automatic, scope: .visible)
             .contentTransition(.opacity)
             .selectionDisabled()
             .contextMenu { _ in
@@ -841,14 +861,14 @@ final class LiveRoomViewModel {
             }
     }
 
-    private func messagesHeader(count: Int) -> ListSectionSupplementary<LiveRoomSection> {
+    private func messagesHeader(count: Int) -> ListSectionSupplementary<LiveRoomSection, SectionHeaderView> {
         SectionSupplementary(
-            SectionHeaderView.self,
-            kind: Self.sectionHeaderKind
+            kind: Self.sectionHeaderKind,
+            view: SectionHeaderView.self
         ) { view, _ in
             view.configure(title: "Live activity", detail: "\(count) messages")
         }
-        .refreshID(count)
+        .refresh(id: count)
     }
 
     private func makeGiftsSection() -> ListSection<LiveRoomSection> {
@@ -872,8 +892,7 @@ final class LiveRoomViewModel {
             let row = Row(model: gift, cell: GiftCell.self) { cell, gift, _ in
                 cell.configure(gift)
             }
-            .refreshID(gift.refreshToken)
-            .refresh(when: .refreshIDChanges, scope: .allMatching)
+            .refresh(id: gift.refreshToken)
             .selected(gift.isSelected)
             .focusable()
             .selectionFollowsFocus()
@@ -928,14 +947,14 @@ final class LiveRoomViewModel {
             }
     }
 
-    private func giftsHeader(selectedGiftID: String) -> ListSectionSupplementary<LiveRoomSection> {
+    private func giftsHeader(selectedGiftID: String) -> ListSectionSupplementary<LiveRoomSection, SectionHeaderView> {
         SectionSupplementary(
-            SectionHeaderView.self,
-            kind: Self.sectionHeaderKind
+            kind: Self.sectionHeaderKind,
+            view: SectionHeaderView.self
         ) { view, _ in
-            view.configure(title: "Gift tray", detail: "Selection uses refreshID reconfigure")
+            view.configure(title: "Gift tray", detail: "Selection uses .refresh(id:)")
         }
-        .refreshID(selectedGiftID)
+        .refresh(id: selectedGiftID)
     }
 
     private func makeDiagnosticsSection() -> ListSection<LiveRoomSection> {
@@ -944,8 +963,7 @@ final class LiveRoomViewModel {
                 [weak self] cell, _, _ in
                 cell.configure(self?.state.diagnostics ?? ApplyDiagnostics())
             }
-            .refreshID(state.diagnostics.refreshVersion)
-            .refresh(when: .everyApply)
+            .refresh(id: state.diagnostics.refreshVersion, when: .everyApply)
         } layout: {
             GridLayout(tracks: 1)
                 .itemMainAxisSize(.estimated(58))
@@ -961,7 +979,7 @@ final class LiveRoomViewModel {
                 cell, model, _ in
                 cell.configure(model)
             }
-            .refreshID(model)
+            .refresh(id: model)
             .onCellEvent(
                 { cell, trigger in
                     cell.onAddMessage = trigger
@@ -985,33 +1003,64 @@ final class LiveRoomViewModel {
         }
     }
 
+    /// 按需追加较早的演示事件，让页眉和页脚能分别滚出屏幕。
+    func loadEarlierModerationEvents() {
+        let start = state.moderationEvents.count
+        for (offset, var event) in LiveRoomState.sample().moderationEvents.enumerated() {
+            event.id = UUID().uuidString
+            event.detail = "Earlier event · \(start + offset + 1)"
+            event.isSelected = false
+            state.moderationEvents.append(event)
+        }
+    }
+
+    func recordSectionTap(_ role: AdminSectionRole) {
+        sectionTaps[role, default: 0] += 1
+    }
+
     private func makeModerationSection() -> TableSection<AdminSection> {
-        let moderationCount = state.moderationEvents.count
+        let header = AdminSectionContent(
+            role: .header, count: pendingModerationCount, taps: sectionTaps[.header, default: 0])
+        let footer = AdminSectionContent(
+            role: .footer, count: state.moderationEvents.filter(\.isSelected).count, taps: sectionTaps[.footer, default: 0])
         return TableSection(.moderation) {
             moderationRows()
         }
         .layout {
             TableLayout()
                 .rowHeight(.fixed(72))
-                .headerHeight(.estimated(44))
+                .headerHeight(.estimated(48))
+                .footerHeight(.estimated(48))
         }
-        .header {
-            TableHeader(AdminHeaderView.self) { view, _ in
-                view.configure(title: "Admin Events", detail: "\(moderationCount)")
+        .supplementaries {
+            TableHeader(view: AdminSectionView.self) { view, _ in
+                view.configure(header)
             }
-            .refreshID(moderationCount)
+            .refresh(id: header)
+            .onTapGesture(DemoSupplementaryTap.send)
+            .onAppear(DemoDisplayEvent.appeared)
+            .onDisappear(DemoDisplayEvent.disappeared)
+
+            TableFooter(view: AdminSectionView.self) { view, _ in
+                view.configure(footer)
+            }
+            .refresh(id: footer)
+            .onTapGesture(DemoSupplementaryTap.send)
+            .onAppear(DemoDisplayEvent.appeared)
+            .onDisappear(DemoDisplayEvent.disappeared)
         }
         .selectionMode(.multiple)
     }
 
     private func moderationRows() -> TableRowGroup {
-        TableForEach(state.moderationEvents, id: \.id) { [weak self] event in
+        ForEach(state.moderationEvents, id: \.id) { [weak self] event in
             TableRow(model: event, cell: AdminEventTableCell.self) { cell, event, _ in
                 cell.configure(event)
             }
-            .refreshID(event.refreshToken)
-            .refresh(when: .automatic, scope: .visible)
+            .refresh(id: event.refreshToken, when: .automatic, scope: .visible)
             .contentTransition(.opacity)
+            .onAppear(DemoDisplayEvent.appeared)
+            .onDisappear(DemoDisplayEvent.disappeared)
             .selected(event.isSelected)
             .focusable()
             .selectionFollowsFocus()

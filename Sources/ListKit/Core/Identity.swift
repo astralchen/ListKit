@@ -11,10 +11,14 @@ public struct AnyListID: Hashable, CustomStringConvertible, @unchecked Sendable 
     private let valueType: ObjectIdentifier
     private let describeValue: @Sendable () -> String
 
-    /// 类型擦除任意数据 id。
+    /// 类型擦除任意数据 id。传入已有的 AnyListID 时保留原始值和类型，便于直接复用回调中的 ID。
     ///
     /// - Parameter id: 任意遵守 `Hashable & Sendable` 的数据 id。
     public init<ID>(_ id: ID) where ID: Hashable & Sendable {
+        if ID.self == Self.self, let erased = id as? Self {
+            self = erased
+            return
+        }
         self.value = AnyHashable(id)
         self.valueType = ObjectIdentifier(ID.self)
         self.describeValue = { String(describing: id) }
@@ -46,26 +50,21 @@ public struct AnyListID: Hashable, CustomStringConvertible, @unchecked Sendable 
     }
 }
 
-/// Table 和 Collection 附属视图省略 elementID 时共用的标记。角色、kind 和视图类型分别参与完整身份。
+/// Table 和 Collection 附属视图省略 id 时共用的标记。角色、kind 和视图类型分别参与完整身份。
 public struct DefaultSupplementaryID: Hashable, Sendable {
     @usableFromInline static let inferred = Self()
     private init() {}
 }
 
-/// 保留已有 Collection 附属视图公开签名使用的类型名称。
-public typealias DefaultCollectionSupplementaryID = DefaultSupplementaryID
-
-/// `Row(model:cell:)` 在 `ForEach(id:)` 内使用时的占位 ID 类型。
-///
-/// - Note: 开发者通常不会直接接触这个类型。它的存在是为了让 Swift 能推断出：
-/// Row 的稳定身份来自外层 `ForEach`，无需在 Row 中重复传入。
+/// `Row` 和 `TableRow` 继承外层 `ForEach` 或 `ForEach` 稳定身份时的占位类型。
+/// 通常由编译器推断，无需显式指定。
 public struct InheritedRowID: Hashable, Sendable {
     private init() {}
 }
 
 /// 用于差异更新的列表展示节点身份。
 ///
-/// - Note: `refreshID` 不放进 identity，原因是：数据变了通常只需要刷新同一个展示节点；
+/// - Note: `refreshRule.id` 不放进 identity，原因是：数据变了通常只需要刷新同一个展示节点；
 /// 分区标识符、条目标识符、视图类型或展示变体变化时，会形成新的展示身份并参与插入与删除。
 public struct AnyListIdentity: Hashable, Sendable {
     /// identity 所属的 Section ID。
@@ -75,7 +74,9 @@ public struct AnyListIdentity: Hashable, Sendable {
     /// Cell 或 reusable view 类型形成的展示身份。
     public let presentationID: ObjectIdentifier
     /// 同一数据 ID 的可选展示变体。
-    public let variant: AnyListID?
+    public internal(set) var variant: AnyListID?
+    /// 附属视图的业务 kind 或表格角色。Row 为 nil，显式 variant 不会覆盖此字段。
+    public let supplementaryKind: String?
 
     /// 创建展示节点 identity。
     ///
@@ -84,15 +85,18 @@ public struct AnyListIdentity: Hashable, Sendable {
     ///   - rowID: 类型擦除后的 row id。
     ///   - presentationID: cell 或 supplementary view 类型对应的展示身份。
     ///   - variant: 可选展示变体。
+    ///   - supplementaryKind: 附属视图种类或表格角色。
     public init(
         sectionID: AnyListID,
         rowID: AnyListID,
         presentationID: ObjectIdentifier,
-        variant: AnyListID? = nil
+        variant: AnyListID? = nil,
+        supplementaryKind: String? = nil
     ) {
         self.sectionID = sectionID
         self.rowID = rowID
         self.presentationID = presentationID
         self.variant = variant
+        self.supplementaryKind = supplementaryKind
     }
 }

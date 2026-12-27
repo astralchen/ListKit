@@ -1,11 +1,13 @@
 # Section 组合 API 验证
 
+> 以下为早期验证记录。现在 Table 和 Collection 都在一个 `supplementaries` 闭包中组合附属视图，重复调用会替换整个集合。详见[当前组合规则](Layout-API.md#section-的三种组合方式)。
+
 日期：2026-10-29。实现和验证均基于当前未提交工作区。
 
 ## 变更
 
 - 保留多闭包构造，新增 Section `.supplementaries { }` 替换入口。
-- 用 `.addingSupplementaries { }` 取代 `.addingSectionSupplementaries { }`，移除旧入口，不保留兼容别名。
+- 当时提供的附属视图追加入口已移除。
 - 新增 `.addingDecorations { }`；与现有 `.decorations { }` 形成设置／追加对称入口。
 - 空集合设置清空，空追加保持；内容变化不改写显式布局，重复 kind 和必需绑定缺失仍由既有校验报告。
 - 消息列表示例提取 RowGroup、布局值和接收当前数量的 header 方法；去除冗余默认刷新、zIndex 和无条件绑定的 whenContentExists。

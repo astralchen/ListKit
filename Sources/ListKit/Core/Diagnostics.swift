@@ -65,6 +65,13 @@ public struct ListDiagnosticsOptions: Sendable {
 
 /// 用于验证列表内容与布局声明的诊断工具。
 public enum ListDiagnostics {
+    /// 校验表格分区、行、页眉及页脚的身份和重复声明。
+    @MainActor public static func validate<SectionID>(
+        _ sections: [TableSection<SectionID>]
+    ) -> [ListDiagnosticsIssue] where SectionID: Hashable & Sendable {
+        validate(sections.map(\.coreSnapshot))
+    }
+
     /// 校验 section 描述树中的重复 identity 和布局冲突。
     ///
     /// - Parameter sections: 当前将要 apply 的 section 描述树。
@@ -79,16 +86,14 @@ public enum ListDiagnostics {
                     rows: section.rows.map { row in
                         ListNodeSnapshot(
                             identity: row.identity,
-                            refreshID: row.refreshID,
-                            refreshRule: .row(row.refreshRule),
+                            refreshRule: row.refreshRule,
                             role: .row
                         )
                     },
                     supplementaries: section.supplementaries.map { supplementary in
                         ListNodeSnapshot(
                             identity: supplementary.identity,
-                            refreshID: supplementary.refreshID,
-                            refreshRule: .supplementary(supplementary.refreshRule),
+                            refreshRule: supplementary.refreshRule,
                             role: .supplementary
                         )
                     }
@@ -97,8 +102,7 @@ public enum ListDiagnostics {
 
         for section in sections {
             let sectionID = AnyListID(section.id)
-            issues.append(contentsOf: duplicateSupplementaryKindIssues(in: section, sectionID: sectionID))
-            if case .builtIn(let layout) = section.layoutSource {
+            if case .builtIn(let layout) = section.layout {
                 issues += invalidSectionLayoutIssues(layout, sectionID: sectionID)
                 if case .waterfallConfiguration = layout {
                     if section.hasOutlineHierarchy || section.rows.contains(where: { $0.measurement == nil }) {
@@ -115,9 +119,9 @@ public enum ListDiagnostics {
                             message: "ListKit: UIKitListLayout does not support item supplementaries"))
                 }
             }
-            let options = section.layoutSource.options ?? ListSectionLayoutOptions(decorations: [])
+            let options = section.layout.options ?? ListSectionLayoutOptions(decorations: [])
             let custom: Bool
-            if case .custom = section.layoutSource { custom = true } else { custom = false }
+            if case .custom = section.layout { custom = true } else { custom = false }
             issues += options.issues(in: section, custom: custom)
         }
 
@@ -136,25 +140,6 @@ public enum ListDiagnostics {
             }
         }
         return issues
-    }
-
-    private static func duplicateSupplementaryKindIssues<SectionID>(
-        in section: ListSection<SectionID>,
-        sectionID: AnyListID
-    ) -> [ListDiagnosticsIssue] where SectionID: Hashable & Sendable {
-        var kindCounts: [String: Int] = [:]
-        for supplementary in section.supplementaries {
-            kindCounts[supplementary.kind, default: 0] += 1
-        }
-
-        return kindCounts.compactMap { kind, count in
-            guard count > 1 else { return nil }
-            return ListDiagnosticsIssue(
-                kind: .duplicateSupplementaryKind,
-                message:
-                    "ListKit: section \(sectionID) declares \(count) supplementary views for kind \(kind); each kind must identify one declaration within a section"
-            )
-        }
     }
 
     static func invalidSectionLayoutIssues(

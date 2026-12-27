@@ -7,12 +7,12 @@
 ## 2026-10-30 执行中正交偏移快照失效修复
 
 显式滚动找到有效目标后，更新目标 Section 的滚动版本并清除其 pending 恢复。
-`apply` 和 `reloadSections` 捕获的偏移快照记录该版本；完成阶段仅恢复版本仍匹配的
+`apply` 和 `refresh(.section(id))` 捕获的偏移快照记录该版本；完成阶段仅恢复版本仍匹配的
 快照，避免刷新开始之后发出的显式滚动被旧位置覆盖。版本按 Section identity 隔离，
 Section 移除时清理；公共 API 不变。
 
 先将两项失败探针、completion 内滚动与 transaction 滚动两个对照纳入正式回归，
-再增加两项矩阵测试，分别覆盖 `apply` 和 `reloadSections`：
+再增加两项矩阵测试，分别覆盖 `apply` 和 `refresh(.section(id))`：
 
 - 双正交 Section 同时刷新，只让显式滚动的目标快照失效；另一个 Section 人为归零后
   必须恢复原位置。随后再次刷新，两个 Section 都必须保持各自最新的位置。
@@ -45,18 +45,18 @@ Examples 默认方案完整回归 **73/73 用例通过，0 失败、0 跳过**�
 
 - Collection/Table 诊断拒绝 apply 后完成回调并继续推进队列；completion 重入仍排在
   已有 serial 请求之后。
-- Collection 的 `scrollToLastItem`、transaction `scrollTo`/`scrollToLast` 共用显式滚动入口。
+- Collection 的 `scrollToLastRow`、transaction `scrollTo`/`scrollToLast` 共用显式滚动入口。
   先验证实际目标，再清除该 Section 的 pending 正交偏移，避免旧恢复覆盖新滚动；
   无效目标和无关 Section 的 pending 恢复继续保留。
-- 尚未提交的 apply/reloadAll 被取代时，最终摘要将刷新指标归零，同时保留声明差异、
-  诊断信息和 Reduce Motion 状态；提交后被取代的请求继续保留实际执行指标。
+- 尚未提交的 `apply` 或 `refresh(.all)` 被取代时，最终摘要将刷新指标归零并保留 Reduce Motion 状态。
+  `apply` 还保留声明差异和诊断信息。提交后被取代的请求继续保留实际执行指标。
   apply 未提交即取消或失去 adapter 的完成路径也采用零实际动作。
 
 正式新增 21 个测试方法：
 
 - 将临时审查的全部 14 个探针纳入正式回归，包括 250 轮 beginCommit/取消竞争、
   合并 subscriber 部分及全部取消、completion 重入、队列拒绝、未提交摘要及偏移竞争。
-- 补充 7 个对照：Collection/Table 的诊断 completion 重入与 queued reloadAll 摘要，
+- 补充 7 个对照：Collection/Table 的诊断 completion 重入与 排队中的 `refresh(.all)` 摘要，
   无效末项目标、有效 transaction 滚动和跨 Section 滚动隔离。
 - `RefreshQueueBoundaryRegressionTests` 位于 `RefreshCancellationRegressionTests.swift`，
   共 15 个方法；`OrthogonalRefreshRegressionTests` 新增 6 个，现为 14 个方法。
@@ -96,7 +96,7 @@ Examples 默认方案完整回归 **73/73 用例通过，0 失败、0 跳过**�
 实现变化：
 
 - `ListAsyncMutationBridge.beginCommit()` 在锁内与取消竞争。Collection/Table 的 apply、
-  reloadAll、定向 Row 和 Section 刷新在真正执行时调用，避免 completion 中取消后仍抢先
+  `refresh(.all)`、定向 Row 和 Section 刷新在真正执行时调用，避免 completion 中取消后仍抢先
   提交；提交后取消仍等待真实结果。commit 前已经取消的 async 请求统一返回零实际动作，
   不受取消通知从队列移除、出队检查或替代回调到达的顺序影响。合并请求按 subscriber 过滤，取消的更强 Row action
   不再影响仍有效的请求，取消队首后继续推进后续请求。
@@ -108,7 +108,7 @@ Examples 默认方案完整回归 **73/73 用例通过，0 失败、0 跳过**�
 正式新增 30 个用例：
 
 - `RefreshCancellationRegressionTests`：16 个。Collection/Table 的 completion 内取消、
-  提前取消和提交后取消；Row、Section、reloadAll 入口；取消合并 Row 的更强 action 后，
+  提前取消和提交后取消；Row、Section、`refresh(.all)` 入口；取消合并 Row 的更强 action 后，
   completion subscriber 继续重配且仅完成一次；取消唯一 subscriber 后队列继续推进；
   提前取消含 allMatching 刷新计划的 apply 时，摘要不报告未执行的 snapshot 动作。
 - `OrthogonalRefreshRegressionTests`（位于 `SupplementaryReloadIsolationTests.swift`）：8 个。
@@ -160,14 +160,14 @@ Examples 默认方案完整回归 **73/73 用例通过，0 失败、0 跳过**�
 - Collection/Table 的 apply、定向 Row 刷新和 Section reload 在 completion 重入时检查
   已有 pending 队列；只有真正出队的 apply 可以绕过排队检查，保持 serial 调用顺序。
 - Table 按 section 与 header/footer 角色检测 identity（包含视图类型）和存在性变化，
-  安排 Section reload；纯 refreshID 变化继续按节点规则重配，不升级为 Section reload。
-- Collection 对刷新计划中全部 reload Section 保存正交偏移；主动 reloadSections 也接入
+  安排 Section reload；纯 `refreshRule.id` 变化继续按节点规则重配，不升级为 Section reload。
+- Collection 对刷新计划中全部 reload Section 保存正交偏移；主动 `refresh(.section(id))` 也接入
   布局后恢复，并恢复选择。沿用按 Section identity 关联、范围裁剪和屏幕外延迟恢复。
 
 正式新增 `Tests/ListKitTests/RefreshMechanismRegressionTests.swift`，共 17 个测试方法。
 覆盖 Collection/Table 连续合并与 completion 重入、混合定向刷新队列、布局签名变化、
-header/footer 身份与类型替换、never trigger、纯 refreshID 隔离、附属视图增删与选择，
-以及连续/居中分页 × 动画开/关的 Section reload 和 reloadAll 位置保持。
+header/footer 身份与类型替换、never trigger、纯 `refreshRule.id` 隔离、附属视图增删与选择，
+以及连续/居中分页 × 动画开/关的 Section reload 和 `refresh(.all)` 位置保持。
 
 验证与证据：
 
@@ -202,14 +202,14 @@ header/footer 身份与类型替换、never trigger、纯 refreshID 隔离、附
 
 ## 2026-10-29 身份替换的正交滚动保持与未启用 kind 隔离（历史验证）
 
-本轮保留实际 kind、Section reload 和纯 refreshID 重配语义，没有新增公共 API。身份替换只对启用的 kind 安排 Section 重载：内建布局检查新几何声明，EnvironmentLayout 在最近一次真实 UIKit 环境中解析新分支，已解析的实际 boundary/item kinds 用于区别“仅注册内容”与“已启用几何”。自定义 provider 自有 boundary 及已显示的自有 item supplementary 继续参与替换，不能仅按屏幕可见性过滤整个 Section。
+本轮保留实际 kind、Section reload 和纯 `refreshRule.id` 重配语义，没有新增公共 API。身份替换只对启用的 kind 安排 Section 重载：内建布局检查新几何声明，EnvironmentLayout 在最近一次真实 UIKit 环境中解析新分支，已解析的实际 boundary/item kinds 用于区别“仅注册内容”与“已启用几何”。自定义 provider 自有 boundary 及已显示的自有 item supplementary 继续参与替换，不能仅按屏幕可见性过滤整个 Section。
 
 正交滚动状态以 Section identity 关联。通过宿主 cell 的 UIView 层级找到 UIScrollView，不匹配 UIKit 私有类名、不使用 KVC，也不进入业务 cell 内部的嵌套滚动视图。记录最后的 contentOffset，在身份替换后的布局完成时恢复；屏幕外 Section 的待恢复位置保留到重新展示，删除 Section 时清理状态。恢复受 apply generation 保护，先于调用方显式滚动行为执行；偏移限制在新内容的有效范围内。
 
 新增 `SupplementaryReloadIsolationTests` 共 13 个正式测试，与原有 5 个 `SupplementaryIdentityReplacementTests` 一同保留：
 
 - 两个正交 Section，连续与居中分页两种行为，业务 ID 与视图类型替换、开启与关闭动画事务的组合；核对实际偏移、cell 窗口坐标、外层偏移、选择、未变 Section 的实例，并在 Section 移动后再次核对身份关联。
-- 身份稳定后的纯 refreshID 更新：supplementary 实例保持、内容重配、Section reload 为 0、布局失效计数不增加；Row 实例和 prepareForReuse 计数保持。
+- 身份稳定后的纯 `refreshRule.id` 更新：supplementary 实例保持、内容重配、Section reload 为 0、布局失效计数不增加；Row 实例和 prepareForReuse 计数保持。
 - 屏幕外正交 Section 更新后返回可见范围仍保留偏移；屏幕外空 Section 使用最新 supplementary 类型。
 - 静态未启用 kind、环境分支禁用/重新启用，以及同一次 apply 关闭几何并替换 ID：不产生多余 Section reload，`.never` Row 保持实例、复用计数和临时值。
 - 自定义 provider 自有 boundary 和 item supplementary 的替换；无关 kind 不重载 Section。外部 FlowLayout 保留原有身份替换行为，并验证从框架布局切换为 FlowLayout 时不沿用旧元数据。
@@ -245,19 +245,19 @@ header/footer 身份与类型替换、never trigger、纯 refreshID 隔离、附
 ## 2026-10-29 同 kind 的 supplementary 身份替换基础修复
 
 
-修复同一 Section、相同 kind 和几何下，supplementary 业务 ID 或视图类型变化后仍显示旧内容/旧类型的问题。Collection adapter 在替换查找表前比较该 Section + kind 的新旧 identity，将发生替换的已有 Section 交给 apply planner 重载。多个 kind 的替换合并为一次 Section reload，并与该 Section 的 Row snapshot 刷新互斥。这是结构更新，即使 refreshID 不变且刷新策略为 `.never` 也执行；重载会覆盖该 Section 的 Row。
+修复同一 Section、相同 kind 和几何下，supplementary 业务 ID 或视图类型变化后仍显示旧内容/旧类型的问题。Collection adapter 在替换查找表前比较该 Section + kind 的新旧 identity，将发生替换的已有 Section 交给 apply planner 重载。多个 kind 的替换合并为一次 Section reload，并与该 Section 的 Row snapshot 刷新互斥。这是结构更新，即使 `refreshRule.id` 不变且刷新策略为 `.never` 也执行；重载会覆盖该 Section 的 Row。
 
 新增正式 `SupplementaryIdentityReplacementTests`，共 5 个测试：
 
 - boundary / item supplementary 分别覆盖业务 ID 和视图类型替换；每条路径运行开启动画、关闭动画两种 transaction。
 - 在真实 UIWindow / UICollectionView 中验证实际内容与视图类型；类型变化后不能继续使用旧实例，同类型更换业务 ID 允许 UIKit 正常复用，但必须配置新内容。
-- 替换前选中 Row 并滚动至非零位置；替换及后续 refreshID 更新后，检查选中项、垂直 contentOffset（1 点容差）与 cell frame 保持。
-- 单独验证仅改变刷新策略不会触发刷新，再单独改变 refreshID：原 supplementary 实例保留、内容重配、Section reload 为 0、布局失效计数不增加。
+- 替换前选中 Row 并滚动至非零位置；替换及后续 `refreshRule.id` 更新后，检查选中项、垂直 contentOffset（1 点容差）与 cell frame 保持。
+- 单独验证仅改变刷新策略不会触发刷新，再单独改变 `refreshRule.id`：原 supplementary 实例保留、内容重配、Section reload 为 0、布局失效计数不增加。
 - 同 Section 多个 kind 的替换只重载一次；未改变的 Section 保留原视图，新增/删除 Section 不被误判为身份替换。
 
 验证环境为 Debug、iPhone 17 Pro / iOS 26.5 Simulator，关闭并行测试：
 
-- **库全套 243/243 通过，0 失败**，包含新增 5 个正式测试及已有 Table/Collection 回归。随后仅加强测试中的“策略变化”与“纯 refreshID 变化”分离断言，再运行专项 **5/5 通过，0 失败**；生产实现未再改变。
+- **库全套 243/243 通过，0 失败**，包含新增 5 个正式测试及已有 Table/Collection 回归。随后仅加强测试中的“策略变化”与“纯 `refreshRule.id` 变化”分离断言，再运行专项 **5/5 通过，0 失败**；生产实现未再改变。
 - **ExamplesUnitTests 44/44 通过，0 失败、0 跳过**。
 - **Swift 6 / arm64 iOS 15 Simulator 编译契约：8 个正例、15 个预期拒绝例通过**。
 - `git diff --check` 通过。未提交、未推送。
@@ -280,7 +280,7 @@ header/footer 身份与类型替换、never trigger、纯 refreshID 隔离、附
 
 - **库全套 238/238 通过，0 失败**，含新增的 5 个 KindAssociationTests。覆盖现有布局、内容刷新、条件内容、同侧多 boundary、自定义布局、typed/manual decoration 冲突、跨 Section 注册与视图类型替换。
 - 新增真实 UIWindow/UICollectionView 测试从旧带前缀的描述切换到无前缀描述：验证 supplementary identity 和 decoration 实际 elementKind 改变、header 与 decoration 实例被替换、旧视图和 attributes 消失、新 attributes 可查询；同时验证选择、滚动位置和 cell 几何保持稳定。
-- 新 kind 稳定后仅改变 refreshID，验证复用并重配现有 header，不额外失效布局；验证内容移除与重新插入。直接内容工厂和包装已有 Supplementary 的入口保留显式 kind、业务 identity 与刷新规则；相同 kind 在不同 Section 中按各自内容路由。
+- 新 kind 稳定后仅改变 `refreshRule.id`，验证复用并重配现有 header，不额外失效布局；验证内容移除与重新插入。直接内容工厂和包装已有 Supplementary 的入口保留显式 kind、业务 identity 与刷新规则；相同 kind 在不同 Section 中按各自内容路由。
 - **ExamplesTests 44/44 + LayoutLabUITests 2/2 通过，0 失败、0 跳过**。UI 路径覆盖横纵轴自定义 boundary，以及网格模式、宽度和空内容切换；截图保存在结果 bundle 附件中。
 - **Swift 6 / arm64 iOS 15 Simulator 编译契约通过：8 个正例、15 个预期拒绝例**。两个旧 Slot 类型的失败原因已核对为符号不存在；没有兼容别名。iOS 15 为编译验证，没有运行时验收。
 - `git diff --check` 通过。

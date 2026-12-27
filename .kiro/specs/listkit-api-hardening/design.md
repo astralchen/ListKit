@@ -5,8 +5,8 @@
 `CollectionListAdapter` 基于内部 `sections` 和 diffable snapshot 暴露稳定查询能力：
 
 - `indexPaths(forRowID:in:)` 按 rowID 和可选 sectionID 返回当前 indexPath。
-- `itemCount(in:)` 返回 section 当前 row 数量。
-- `scrollToLastItem(in:at:animated:)` 封装空 section 判断和滚动到底部。
+- `rowCount(in:)` 返回 section 当前 row 数量。
+- `scrollToLastRow(in:at:animated:)` 封装空 section 判断和滚动到底部。
 
 这些 API 只读取 adapter 当前描述树和 collection view 状态，不改变 diff 规则。
 
@@ -14,8 +14,8 @@
 
 实时页面通过 adapter API 刷新当前可见 row：
 
-- `reconfigureRows(forRowID:in:scope:layout:)` 使用 diffable `reconfigureItems` 保留 Cell；`scope: .visible` 表达可见范围，`layout: .invalidate` 显式请求重新测量。
-- `reloadRows(forRowID:in:scope:)` 通过 diffable snapshot reload 匹配 identity；它进入完整配置路径，但不保证 Cell 对象地址变化。
+- `refresh(.row(id))` 使用 diffable `reconfigureItems` 保留 Cell；`scope: .visible` 表达可见范围，`action: .reconfigure(layout: .invalidate)` 显式请求重新测量。
+- `refresh(.row(id), action: .reload)` 通过 diffable snapshot reload 匹配 identity；它进入完整配置路径，但不保证 Cell 对象地址变化。
 
 同步方法返回 submitted summary；completion/async 返回最终刷新数量和完成状态。
 

@@ -2,6 +2,31 @@ import XCTest
 import UIKit
 import ListKit
 
+// 各系统只驱动本版本的 UIKit 菜单入口，单项请求也走 iOS 16 的多项接口。
+private extension CollectionListAdapter where SectionID == Int {
+    func requestMenu(in view: UICollectionView, at path: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        if #available(iOS 16.0, *) {
+            return collectionView(view, contextMenuConfigurationForItemsAt: [path], point: point)
+        } else {
+            return collectionView(view, contextMenuConfigurationForItemAt: path, point: point)
+        }
+    }
+
+    func requestPreview(
+        in view: UICollectionView, menu: UIContextMenuConfiguration, at path: IndexPath, highlighting: Bool
+    ) -> UITargetedPreview? {
+        if #available(iOS 16.0, *) {
+            return highlighting
+                ? collectionView(view, contextMenuConfiguration: menu, highlightPreviewForItemAt: path)
+                : collectionView(view, contextMenuConfiguration: menu, dismissalPreviewForItemAt: path)
+        } else {
+            return highlighting
+                ? collectionView(view, previewForHighlightingContextMenuWithConfiguration: menu)
+                : collectionView(view, previewForDismissingContextMenuWithConfiguration: menu)
+        }
+    }
+}
+
 /// 通过公开 API 验证菜单路由、源码兼容和跨 snapshot 的会话生命周期。
 @MainActor
 final class CollectionContextMenuTests: XCTestCase {
@@ -31,7 +56,7 @@ final class CollectionContextMenuTests: XCTestCase {
     }
 
     private func preview() -> UITargetedPreview {
-        let container = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let container = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         let view = UIView(frame: container.bounds)
         container.addSubview(view)
         return UITargetedPreview(view: view, parameters: UIPreviewParameters(), target: UIPreviewTarget(container: container, center: view.center))
@@ -66,15 +91,15 @@ final class CollectionContextMenuTests: XCTestCase {
             .onContextMenuWillEnd { _, _, _ in events.append("end") }
         await apply([item], to: adapter)
         let point = CGPoint(x: 19, y: 28)
-        XCTAssertTrue(adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: point) === config)
+        XCTAssertTrue(adapter.requestMenu(in: view, at: first, point: point) === config)
         XCTAssertEqual(receivedPoint, point)
-        XCTAssertNil(adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: config))
-        XCTAssertTrue(adapter.collectionView(view, previewForDismissingContextMenuWithConfiguration: config) === target)
+        XCTAssertNil(adapter.requestPreview(in: view, menu: config, at: first, highlighting: true))
+        XCTAssertTrue(adapter.requestPreview(in: view, menu: config, at: first, highlighting: false) === target)
         adapter.collectionView(view, willDisplayContextMenu: config, animator: nil)
         adapter.collectionView(view, willPerformPreviewActionForMenuWith: config, animator: MenuAnimator())
         adapter.collectionView(view, willEndContextMenuInteraction: config, animator: nil)
         XCTAssertEqual(events, ["display", "commit", "end"])
-        XCTAssertNil(adapter.collectionView(view, previewForDismissingContextMenuWithConfiguration: config))
+        XCTAssertNil(adapter.requestPreview(in: view, menu: config, at: first, highlighting: false))
     }
 
     func testLegacyClosuresCanReplaceNewClosures() async {
@@ -90,9 +115,9 @@ final class CollectionContextMenuTests: XCTestCase {
             .onContextMenuCommit { _, _, _ in XCTFail() }
             .onContextMenuCommit { _, _ in committed = true }
         ], to: adapter)
-        XCTAssertTrue(adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: .zero) === config)
-        XCTAssertTrue(adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: config) === target)
-        XCTAssertTrue(adapter.collectionView(view, previewForDismissingContextMenuWithConfiguration: config) === target)
+        XCTAssertTrue(adapter.requestMenu(in: view, at: first, point: .zero) === config)
+        XCTAssertTrue(adapter.requestPreview(in: view, menu: config, at: first, highlighting: true) === target)
+        XCTAssertTrue(adapter.requestPreview(in: view, menu: config, at: first, highlighting: false) === target)
         adapter.collectionView(view, willPerformPreviewActionForMenuWith: config, animator: MenuAnimator())
         XCTAssertTrue(committed)
     }
@@ -105,7 +130,7 @@ final class CollectionContextMenuTests: XCTestCase {
         let config = configuration()
         var stage = 0
         var calls: [String] = []
-        adapter.contextMenuForItems { contexts, point in
+        adapter.contextMenuForRows { contexts, point in
             calls.append("items")
             XCTAssertEqual(contexts.count, 1)
             XCTAssertEqual(point, CGPoint(x: 3, y: 4))
@@ -123,16 +148,17 @@ final class CollectionContextMenuTests: XCTestCase {
         }
     }
 
-    func testLegacyConfigurationFallsBackForMissingRows() async {
+    func testConfigurationUsesNativeDelegateForMissingRows() async {
         let (view, adapter) = makeList()
         let delegate = MenuDelegate()
         adapter.collectionDelegate = delegate
         let config = configuration()
         var calls = 0
-        delegate.oldConfiguration = { calls += 1; return config }
+        delegate.newConfiguration = { calls += 1; return config }
+        delegate.oldConfiguration = delegate.newConfiguration
         await apply([row().contextMenu { _, _ in nil }], to: adapter)
-        XCTAssertTrue(adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: .zero) === config)
-        XCTAssertTrue(adapter.collectionView(view, contextMenuConfigurationForItemAt: second, point: .zero) === config)
+        XCTAssertTrue(adapter.requestMenu(in: view, at: first, point: .zero) === config)
+        XCTAssertTrue(adapter.requestMenu(in: view, at: second, point: .zero) === config)
         XCTAssertEqual(calls, 2)
     }
 
@@ -171,56 +197,24 @@ final class CollectionContextMenuTests: XCTestCase {
         _ = adapter.collectionView(view, contextMenuConfiguration: unknown, highlightPreviewForItemAt: first)
         XCTAssertEqual(calls, ["new"])
         calls = []
-        _ = adapter.collectionView(view, previewForDismissingContextMenuWithConfiguration: unknown)
-        XCTAssertEqual(calls, ["old"])
+        _ = adapter.collectionView(view, contextMenuConfiguration: unknown, dismissalPreviewForItemAt: first)
+        XCTAssertEqual(calls, ["new"])
     }
 
     @available(iOS 16.0, *)
-    func testMissingModernConfigurationCallbackUsesLegacyDelegate() async {
+    func testModernMenuRequestsIgnoreSingleItemDelegate() async {
         let (view, adapter) = makeList()
         let delegate = LegacyMenuDelegate()
         adapter.collectionDelegate = delegate
-        let config = configuration()
-        let point = CGPoint(x: 3, y: 4)
-        var calls = 0
-        delegate.configuration = { receivedView, indexPath, receivedPoint in
-            XCTAssertTrue(receivedView === view)
-            XCTAssertEqual(indexPath, self.first)
-            XCTAssertEqual(receivedPoint, point)
-            calls += 1
-            return calls == 1 ? config : nil
-        }
+        delegate.configuration = { _, _, _ in XCTFail("Unexpected single-item menu request"); return nil }
+        delegate.preview = { _, _ in XCTFail("Unexpected unscoped preview request"); return nil }
         await apply([row()], to: adapter)
 
-        XCTAssertTrue(adapter.collectionView(view, contextMenuConfigurationForItemsAt: [first], point: point) === config)
-        XCTAssertNil(adapter.collectionView(view, contextMenuConfigurationForItemsAt: [first], point: point))
-        XCTAssertEqual(calls, 2)
-        // 空白区域没有可传给旧版单项回调的位置。
-        XCTAssertNil(adapter.collectionView(view, contextMenuConfigurationForItemsAt: [], point: point))
-        XCTAssertEqual(calls, 2)
-    }
-
-    @available(iOS 16.0, *)
-    func testMissingModernPreviewCallbacksUseLegacyDelegate() async {
-        let (view, adapter) = makeList()
-        let delegate = LegacyMenuDelegate()
-        adapter.collectionDelegate = delegate
         let config = configuration()
-        let target = preview()
-        var calls = 0
-        delegate.preview = { receivedView, receivedConfig in
-            XCTAssertTrue(receivedView === view)
-            XCTAssertTrue(receivedConfig === config)
-            calls += 1
-            return calls <= 2 ? target : nil
-        }
-        await apply([row()], to: adapter)
-
-        XCTAssertTrue(adapter.collectionView(view, contextMenuConfiguration: config, highlightPreviewForItemAt: first) === target)
-        XCTAssertTrue(adapter.collectionView(view, contextMenuConfiguration: config, dismissalPreviewForItemAt: first) === target)
+        XCTAssertNil(adapter.collectionView(view, contextMenuConfigurationForItemsAt: [first], point: .zero))
+        XCTAssertNil(adapter.collectionView(view, contextMenuConfigurationForItemsAt: [], point: .zero))
         XCTAssertNil(adapter.collectionView(view, contextMenuConfiguration: config, highlightPreviewForItemAt: first))
         XCTAssertNil(adapter.collectionView(view, contextMenuConfiguration: config, dismissalPreviewForItemAt: first))
-        XCTAssertEqual(calls, 4)
     }
 
     @available(iOS 16.0, *)
@@ -256,7 +250,7 @@ final class CollectionContextMenuTests: XCTestCase {
             .onContextMenuWillEnd { _, c, a in record("row-end", c, a) }
         ], to: adapter)
         delegate.notification = { event, c, a in record("delegate-" + event, c, a) }
-        _ = adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: .zero)
+        _ = adapter.requestMenu(in: view, at: first, point: .zero)
         adapter.collectionView(view, willDisplayContextMenu: config, animator: animator)
         adapter.collectionView(view, willPerformPreviewActionForMenuWith: config, animator: animator)
         adapter.collectionView(view, willEndContextMenuInteraction: config, animator: animator)
@@ -281,17 +275,17 @@ final class CollectionContextMenuTests: XCTestCase {
                     return target
                 })
         }, to: adapter)
-        _ = adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: .zero)
-        _ = adapter.collectionView(view, contextMenuConfigurationForItemAt: second, point: .zero)
+        _ = adapter.requestMenu(in: view, at: first, point: .zero)
+        _ = adapter.requestMenu(in: view, at: second, point: .zero)
         XCTAssertEqual(a.identifier as? NSString, "same-business-id")
         let animator = MenuAnimator()
         adapter.collectionView(view, willEndContextMenuInteraction: a, animator: animator)
-        _ = adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: a)
-        _ = adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: b)
+        _ = adapter.requestPreview(in: view, menu: a, at: first, highlighting: true)
+        _ = adapter.requestPreview(in: view, menu: b, at: second, highlighting: true)
         XCTAssertEqual(rows, [1, 2])
         animator.finish()
-        XCTAssertNil(adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: a))
-        XCTAssertTrue(adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: b) === target)
+        XCTAssertNil(adapter.requestPreview(in: view, menu: a, at: first, highlighting: true))
+        XCTAssertTrue(adapter.requestPreview(in: view, menu: b, at: second, highlighting: true) === target)
     }
 
     func testOldCompletionCannotRemoveReentrantSessionForSameConfiguration() async {
@@ -305,15 +299,15 @@ final class CollectionContextMenuTests: XCTestCase {
                 .onContextMenuWillEnd { [weak adapter, weak view] _, _, _ in
                     guard let adapter, let view else { return }
                     reentered = true
-                    _ = adapter.collectionView(view, contextMenuConfigurationForItemAt: self.first, point: .zero)
+                    _ = adapter.requestMenu(in: view, at: self.first, point: .zero)
                 }
             ], to: adapter)
-            _ = adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: .zero)
+            _ = adapter.requestMenu(in: view, at: first, point: .zero)
             let animator = MenuAnimator()
             adapter.collectionView(view, willEndContextMenuInteraction: config, animator: animated ? animator : nil)
             animator.finish()
             XCTAssertTrue(reentered)
-            XCTAssertTrue(adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: config) === target)
+            XCTAssertTrue(adapter.requestPreview(in: view, menu: config, at: first, highlighting: true) === target)
         }
     }
 
@@ -337,7 +331,7 @@ final class CollectionContextMenuTests: XCTestCase {
         adapter.collectionView(view, willPerformPreviewActionForMenuWith: config, animator: MenuAnimator())
         XCTAssertEqual(positions, [second, second])
         await apply([row(2)], to: adapter)
-        XCTAssertNil(adapter.collectionView(view, previewForHighlightingContextMenuWithConfiguration: config))
+        XCTAssertNil(adapter.collectionView(view, contextMenuConfiguration: config, highlightPreviewForItemAt: second))
         adapter.collectionView(view, willPerformPreviewActionForMenuWith: config, animator: MenuAnimator())
         XCTAssertEqual(commits, 1)
         adapter.collectionView(view, willEndContextMenuInteraction: config, animator: nil)
@@ -351,7 +345,7 @@ final class CollectionContextMenuTests: XCTestCase {
         let config = configuration()
         var previews: [Int] = []
         var notifications: [Int] = []
-        adapter.contextMenuForItems { contexts, _ in
+        adapter.contextMenuForRows { contexts, _ in
             XCTAssertEqual(contexts.map { $0.item(as: Int.self)! }, [1, 2])
             return config
         }
@@ -378,7 +372,7 @@ final class CollectionContextMenuTests: XCTestCase {
         adapter.collectionDelegate = delegate
         let config = configuration()
         var calls: [String] = []
-        adapter.contextMenuForItems { contexts, _ in XCTAssertTrue(contexts.isEmpty); calls.append("items"); return nil }
+        adapter.contextMenuForRows { contexts, _ in XCTAssertTrue(contexts.isEmpty); calls.append("items"); return nil }
         delegate.newConfiguration = { calls.append("new"); return config }
         delegate.oldConfiguration = { XCTFail("No item for legacy fallback"); return nil }
         await apply([row().contextMenu { _ in XCTFail(); return nil }], to: adapter)
@@ -399,13 +393,13 @@ final class CollectionContextMenuTests: XCTestCase {
                     .onContextMenuWillEnd { [object] _, _, _ in _ = object.description }
                 ], to: adapter)
             }
-            _ = adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: .zero)
+            _ = adapter.requestMenu(in: view, at: first, point: .zero)
             await apply([], to: adapter)
             XCTAssertNotNil(resource)
             if abandoned {
                 config = nil
                 XCTAssertNil(weakConfig, "Session must not retain configuration")
-                _ = adapter.collectionView(view, contextMenuConfigurationForItemAt: first, point: .zero)
+                _ = adapter.requestMenu(in: view, at: first, point: .zero)
             } else {
                 let animator = MenuAnimator()
                 adapter.collectionView(view, willEndContextMenuInteraction: config!, animator: animator)
@@ -414,6 +408,69 @@ final class CollectionContextMenuTests: XCTestCase {
             }
             XCTAssertNil(resource)
         }
+    }
+}
+
+@MainActor
+final class TableContextMenuTests: XCTestCase {
+    func testMenuTracksOriginalRowAcrossMoveAndDeletionUntilAnimationEnds() async throws {
+        let table = UITableView()
+        let adapter = TableListAdapter<Int>(tableView: table)
+        let first = IndexPath(row: 0, section: 0)
+        let second = IndexPath(row: 1, section: 0)
+        let point = CGPoint(x: 12, y: 34)
+        let menu = UIContextMenuConfiguration(identifier: "same" as NSString, previewProvider: nil, actionProvider: nil)
+        let other = UIContextMenuConfiguration(identifier: "same" as NSString, previewProvider: nil, actionProvider: nil)
+        let animator = MenuAnimator()
+        var events: [String] = []
+        let original = TableRow(1, model: (), cell: UITableViewCell.self) { _, _, _ in }
+            .contextMenu { _, location in
+                XCTAssertEqual(location, point)
+                return menu
+            }
+            .contextMenuPreview(highlighting: { context, configuration in
+                XCTAssertTrue(configuration === menu)
+                events.append("highlight \(context.indexPath.row)")
+                return nil
+            }, dismissal: { _, _ in XCTFail("Deleted row received preview"); return nil })
+            .onContextMenuWillDisplay { context, configuration, _ in
+                XCTAssertTrue(configuration === menu)
+                events.append("display \(context.indexPath.row)")
+            }
+            .onContextMenuCommit { context, configuration, _ in
+                XCTAssertTrue(configuration === menu)
+                events.append("commit \(context.indexPath.row)")
+            }
+            .onContextMenuWillEnd { context, configuration, _ in
+                XCTAssertTrue(configuration === menu)
+                events.append("end \(context.indexPath.row)")
+            }
+        let neighbor = TableRow(2, model: (), cell: UITableViewCell.self) { _, _, _ in }
+            .contextMenu { _ in other }
+            .onContextMenuCommit { _, _ in events.append("neighbor") }
+        await adapter.apply(transaction: .disabled) { TableSection(0) { original; neighbor } }
+        let delegate = try XCTUnwrap(table.delegate)
+        XCTAssertTrue(delegate.tableView?(table, contextMenuConfigurationForRowAt: first, point: point) === menu)
+        XCTAssertTrue(delegate.tableView?(table, contextMenuConfigurationForRowAt: second, point: point) === other)
+        await adapter.apply(transaction: .disabled) {
+            TableSection(0) {
+                neighbor
+                TableRow(1, model: (), cell: UITableViewCell.self) { _, _, _ in }
+            }
+        }
+        delegate.tableView?(table, willDisplayContextMenu: menu, animator: nil)
+        _ = delegate.tableView?(table, previewForHighlightingContextMenuWithConfiguration: menu)
+        delegate.tableView?(table, willPerformPreviewActionForMenuWith: menu, animator: animator)
+        await adapter.apply(transaction: .disabled) { TableSection(0) { neighbor } }
+        _ = delegate.tableView?(table, previewForDismissingContextMenuWithConfiguration: menu)
+        delegate.tableView?(table, willPerformPreviewActionForMenuWith: menu, animator: animator)
+        delegate.tableView?(table, willEndContextMenuInteraction: menu, animator: nil)
+        delegate.tableView?(table, willDisplayContextMenu: menu, animator: nil)
+        delegate.tableView?(table, willEndContextMenuInteraction: other, animator: animator)
+        delegate.tableView?(table, willPerformPreviewActionForMenuWith: other, animator: animator)
+        animator.finish()
+        delegate.tableView?(table, willPerformPreviewActionForMenuWith: other, animator: animator)
+        XCTAssertEqual(events, ["display 1", "highlight 1", "commit 1", "end 0", "neighbor"])
     }
 }
 

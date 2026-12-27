@@ -148,7 +148,7 @@ where SectionID: Hashable & Sendable {
     private lazy var dragDropObservation = ListDragDropDelegateObservation { [weak self] in
         self?.configureRowDragDrop()
     }
-    private var rowInteractions: [ObjectIdentifier: CollectionRowDragDrop] = [:]
+    private let rowInteractions = ListRowDragDropBindings()
 
     /// flow layout 回调转发对象。
     ///
@@ -175,7 +175,7 @@ where SectionID: Hashable & Sendable {
     ///
     /// 同步 `apply` 提交后会先更新为 `.submitted` 摘要；snapshot、可见刷新、layout
     /// 和滚动处理完成后，会再次更新为最终摘要。DEBUG 下 ListKit 也会输出同一份
-    /// summary，便于定位 diff、refreshID 和可见刷新问题。
+    /// summary，便于定位 diff、内容版本 和可见刷新问题。
     public private(set) var lastApplySummary = ListApplySummary()
     /// 最近一次 compositional layout provider/helper 解析的 diagnostics；每次调用替换，成功时为空。
     public private(set) var lastLayoutDiagnostics: [ListDiagnosticsIssue] = []
@@ -193,7 +193,6 @@ where SectionID: Hashable & Sendable {
     private var supplementaryAliasKinds: [ListSupplementaryAliasKey: String] = [:]
     private var supplementaryAliases: [String: ListSupplementaryAliasKey] = [:]
     private var activeSupplementaryAliases: [AnyListID: [String: [String]]] = [:]
-    private var displayedSupplementaryIndexPaths: [ObjectIdentifier: IndexPath] = [:]
     /// 最近一次成功解析的实际元素种类，包含自定义边界几何。
     private var activeSupplementaryKinds: [AnyListID: ResolvedSupplementaryKinds] = [:]
     /// 最近一次实际 UIKit 布局环境，每次提供者解析此分区时更新。
@@ -211,27 +210,27 @@ where SectionID: Hashable & Sendable {
     /// 测试和内部生命周期用于判断全局 snapshot 是否仍在提交。
     var isApplyingSnapshot = false
     /// Collection 与 Table 共用同一套 mutation 排队、合并和 UIKit commit gate。
-    private let mutationScheduler = ListMutationScheduler()
+    let mutationScheduler = ListMutationScheduler()
     private var mutationCoordinator: ListMutationCoordinator { mutationScheduler.coordinator }
     /// 当前描述树按 presentation identity 建立的 Row 查询表。
     private var rowsByIdentity: [AnyListIdentity: AnyListRow] = [:]
     /// 当前描述树按 element kind 和 Section 建立的 supplementary 查询表。
     private var supplementariesByKindAndSection: [SupplementaryKey: AnySupplementary] = [:]
-    /// Cell 开始展示时捕获的 Row，确保结束展示回调不受后续 snapshot 复用影响。
-    private var displayedRowsByCell: [ObjectIdentifier: AnyListRow] = [:]
+    private let rowDisplays = ListDisplayTracker<UICollectionViewCell, ListContext>()
+    let supplementaryRefreshTracker = ListSupplementaryRefreshTracker()
     /// reusable view 开始展示时捕获的 supplementary 描述。
-    private var displayedSupplementariesByView: [ObjectIdentifier: AnySupplementary] = [:]
+    private let supplementaryDisplays = ListDisplayTracker<UICollectionReusableView, ListContext>()
     /// 预取开始时捕获的 Row，确保取消预取时仍回调原始对象。
     private var prefetchedRowsByIndexPath: [IndexPath: AnyListRow] = [:]
     /// 每次接受新 apply 时递增，用于拒绝旧异步 completion 写回状态。
     private var applyGeneration = 0
     /// 批量预取和取消预取的 adapter 级回调。
-    private var prefetchItemsHandler: (@MainActor ([ListContext]) -> Void)?
-    private var cancelPrefetchingItemsHandler: (@MainActor ([ListContext]) -> Void)?
+    private var prefetchRowsHandler: (@MainActor ([ListContext]) -> Void)?
+    private var cancelPrefetchRowsHandler: (@MainActor ([ListContext]) -> Void)?
     /// 多选上下文菜单请求的 adapter 级 provider。
-    private var contextMenuItemsProvider: (@MainActor ([ListContext], CGPoint) -> UIContextMenuConfiguration?)?
+    private var contextMenuRowsProvider: (@MainActor ([ListContext], CGPoint) -> UIContextMenuConfiguration?)?
     /// 按配置对象身份保存菜单会话；允许旧菜单消失动画与新菜单交互交错。
-    private var contextMenuSessions: [ObjectIdentifier: CollectionContextMenuSession] = [:]
+    private let contextMenuSessions = ListMenuSessions<AnyListRow>()
     /// Section index title 到 Section identity 的稳定映射。
     private var indexTitleEntries: [CollectionIndexTitleEntry] = []
     /// 保持可见锚点时临时添加到 contentInset.bottom 的补偿量。
@@ -266,8 +265,13 @@ where SectionID: Hashable & Sendable {
             guard let self else { return nil }
             guard let supplementary = self.supplementary(kind: kind, at: indexPath) else { return nil }
             let itemPath = self.supplementaryItemIndexPath(kind: kind, at: indexPath)
-            return supplementary.viewProvider(
-                collectionView, kind, indexPath, self.context(for: itemPath, identity: supplementary.identity))
+            let context = self.context(for: itemPath, identity: supplementary.identity)
+            let view = supplementary.viewProvider(collectionView, kind, indexPath, context)
+            ListTapHandlerInstaller.install(on: view, context: context, handler: supplementary.tapHandler)
+            self.supplementaryRefreshTracker.configured(
+                view, identity: supplementary.identity,
+                rowID: self.supplementaryOwnerID(kind: supplementary.kind, at: itemPath))
+            return view
         }
 
         dataSource.reorderingHandlers.canReorderItem = { [weak self] identity in
@@ -383,411 +387,52 @@ where SectionID: Hashable & Sendable {
         )
     }
 
-    /// 将全量重载请求加入更新队列，执行时使用最新已提交的描述树和快照。
-    ///
-    /// 此方法不依赖 Row 或 supplementary 的 `identity`、`refreshID` 和刷新策略，
-    /// 实际执行重载时会重新计算布局。请求可能等待前一个更新或 UIKit 未提交的更新完成，
-    /// 因此同步返回不代表重载已经执行。可用于未纳入刷新标识的语言、布局方向或主题变化。
-    ///
-    /// - Important: 此方法不会重建描述树。配置闭包应在执行时读取最新环境；
-    ///   如果本地化文案已作为值保存在旧 model 中，请先更新数据并使用 `apply`。
-    /// - Returns: 本次强制刷新的初始结果；最终摘要可从 `lastApplySummary` 获取。
+    /// 主动刷新当前描述树。分区目标重载整个分区，整表目标保留现有快照并重新布局。
+    /// action 只用于 Row 和附属视图，transition 只控制整表刷新的内容过渡。
     @discardableResult
-    public func reloadAll(
-        transaction: ListTransaction = .automatic,
-        transition: ListContentTransition = .opacity
-    ) -> ListApplySummary {
-        _reloadAll(
-            transaction: transaction,
-            transition: transition,
-            completion: nil
-        )
-    }
-
-    /// 提交全量重载请求，同步返回初始摘要，并通过完成回调交付最终状态。
-    /// 请求执行完成、被替代或在提交前取消时均调用完成回调。
-    @discardableResult
-    public func reloadAll(
-        transaction: ListTransaction = .automatic,
-        transition: ListContentTransition = .opacity,
-        completion: @escaping (ListApplySummary) -> Void
-    ) -> ListApplySummary {
-        _reloadAll(
-            transaction: transaction,
-            transition: transition,
-            completion: completion
-        )
-    }
-
-    private func _reloadAll(
-        transaction: ListTransaction,
-        transition: ListContentTransition,
-        subscriberID: UUID? = nil,
-        beginCommit: (() -> Bool)? = nil,
-        completion: ((ListApplySummary) -> Void)?
-    ) -> ListApplySummary {
-        guard collectionView != nil else {
-            return cancelApplyBeforeCommit(transaction: transaction, completion: completion)
-        }
-        let request = ListReloadAllRequest(
-            transaction: transaction,
-            transition: transition,
-            subscriberID: subscriberID,
-            beginCommit: beginCommit,
-            completion: completion
-        )
-        let summary = makeReloadAllPlan(transaction: transaction).initialSummary.replacingAnimation(
-            ListAnimationSummary(
-                reduceMotionApplied: transaction.resolved(
-                    reduceMotionEnabled: UIAccessibility.isReduceMotionEnabled
-                ).reduceMotionApplied
-            )
-        )
-        lastApplySummary = summary
-
-        enqueueReloadAll(request)
-
-        return summary
-    }
-
-    /// 提交全量重载请求，等待队列处理并返回最终摘要。
-    ///
-    /// 正常完成时等待内容过渡与布局处理；提交前取消或被替代时返回对应状态。
-    @discardableResult
-    public func reloadAll(
-        transaction: ListTransaction = .automatic,
-        transition: ListContentTransition = .opacity
-    ) async -> ListApplySummary {
-        let resolved = transaction.resolved(
-            reduceMotionEnabled: UIAccessibility.isReduceMotionEnabled
-        )
-        let cancelled = ListApplySummary(
-            animation: ListAnimationSummary(
-                completionState: .cancelledBeforeCommit,
-                reduceMotionApplied: resolved.reduceMotionApplied
-            ))
-        let bridge = ListAsyncMutationBridge(cancelledResult: cancelled)
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let subscriberID = UUID()
-                guard
-                    bridge.register(
-                        continuation,
-                        cancellation: { [weak self] in
-                            Task { @MainActor in
-                                guard let self else {
-                                    bridge.resume(returning: cancelled)
-                                    return
-                                }
-                                if self.mutationScheduler.cancelSubscriber(subscriberID) {
-                                    self.performNextPendingMutationIfNeeded()
-                                }
-                            }
-                        })
-                else { return }
-                _ = _reloadAll(
-                    transaction: transaction,
-                    transition: transition,
-                    subscriberID: subscriberID,
-                    beginCommit: bridge.beginCommit,
-                    completion: { bridge.resume(returning: $0) }
-                )
-            }
-        } onCancel: {
-            bridge.cancel()
-        }
-    }
-
-    /// 保留现有 Cell，并重配单个 Row ID 对应的展示 identity。
-    ///
-    /// - Parameters:
-    ///   - rowID: Row 的业务稳定 ID。
-    ///   - sectionID: 可选的 Section 过滤条件；传入 `nil` 时允许跨 Section 匹配。
-    ///   - scope: 刷新全部匹配 identity，或只刷新当前可见目标。
-    ///   - layout: 重配完成后是否由 ListKit 主动请求布局重测量。
-    ///   - transaction: snapshot、布局动画和 mutation 排队策略。
-    ///   - completion: mutation 完成、被替代或提交前取消后的最终摘要。
-    /// - Returns: 已正常入队时返回 `.submitted` 摘要；最终结果以 completion 为准。
-    @discardableResult
-    public func reconfigureRows<RowID>(
-        forRowID rowID: RowID,
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        layout: ListRefreshLayoutPolicy = .none,
-        transaction: ListTransaction = .automatic,
-        completion: ((ListRefreshSummary) -> Void)? = nil
-    ) -> ListRefreshSummary where RowID: Hashable & Sendable {
-        reconfigureRows(
-            forRowIDs: [rowID],
-            in: sectionID,
-            scope: scope,
-            layout: layout,
-            transaction: transaction,
-            completion: completion
-        )
-    }
-
-    /// 重配单个 Row，并等待配置和布局处理完成。
-    ///
-    /// - Returns: mutation 完成、被替代或提交前取消后的最终摘要。
-    public func reconfigureRows<RowID>(
-        forRowID rowID: RowID,
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        layout: ListRefreshLayoutPolicy = .none,
-        transaction: ListTransaction = .automatic
-    ) async -> ListRefreshSummary where RowID: Hashable & Sendable {
-        await reconfigureRows(
-            forRowIDs: [rowID],
-            in: sectionID,
-            scope: scope,
-            layout: layout,
-            transaction: transaction
-        )
-    }
-
-    /// 保留现有 Cell，并批量重配匹配 Row ID 的展示 identity。
-    ///
-    /// 输入 ID 会先去重；请求真正出队时再从最新已提交 snapshot 解析目标，因此排队
-    /// 期间发生的 apply 不会留下陈旧 index path。空输入或零匹配也会在下一次
-    /// MainActor turn 调用一次 completion。
-    ///
-    /// - Parameters:
-    ///   - rowIDs: 要刷新的 Row ID；同一 ID 可以匹配多个 Section 或展示变体。
-    ///   - sectionID: 可选的 Section 过滤条件。
-    ///   - scope: 刷新全部匹配 identity，或只刷新当前可见目标。
-    ///   - layout: 重配后是否主动请求布局重测量。
-    ///   - transaction: snapshot、布局动画和 mutation 排队策略。
-    ///   - completion: mutation 的最终摘要。
-    /// - Returns: 包含去重输入数量的 `.submitted` 摘要。
-    @discardableResult
-    public func reconfigureRows<RowID>(
-        forRowIDs rowIDs: [RowID],
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        layout: ListRefreshLayoutPolicy = .none,
-        transaction: ListTransaction = .automatic,
-        completion: ((ListRefreshSummary) -> Void)? = nil
-    ) -> ListRefreshSummary where RowID: Hashable & Sendable {
-        refreshRows(
-            matching: rowIDs.map(AnyListID.init),
-            in: sectionID.map(AnyListID.init),
-            scope: scope,
-            action: .reconfigure(layout: layout),
-            transaction: transaction,
-            completion: completion
-        )
-    }
-
-    /// 重配匹配 Row，并等待配置和布局处理完成。
-    ///
-    /// - Returns: 包含最终匹配、可见重配、布局和 completion state 的摘要。
-    public func reconfigureRows<RowID>(
-        forRowIDs rowIDs: [RowID],
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        layout: ListRefreshLayoutPolicy = .none,
-        transaction: ListTransaction = .automatic
-    ) async -> ListRefreshSummary where RowID: Hashable & Sendable {
-        await awaitRowRefresh(
-            rowIDs: rowIDs.map(AnyListID.init),
-            sectionID: sectionID.map(AnyListID.init),
-            scope: scope,
-            action: .reconfigure(layout: layout),
-            transaction: transaction
-        )
-    }
-
-    /// 通过完整 reload/configuration 路径刷新单个 Row ID。
-    ///
-    /// reload 会请求 UIKit 重新执行 provider/configuration，但不保证最终 Cell 对象
-    /// 地址发生变化。Cell 类型变化必须改用 presentation identity 的 delete + insert。
-    ///
-    /// - Returns: 已正常入队时返回 `.submitted` 摘要；最终结果以 completion 为准。
-    @discardableResult
-    public func reloadRows<RowID>(
-        forRowID rowID: RowID,
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        transaction: ListTransaction = .automatic,
-        completion: ((ListRefreshSummary) -> Void)? = nil
-    ) -> ListRefreshSummary where RowID: Hashable & Sendable {
-        reloadRows(
-            forRowIDs: [rowID],
-            in: sectionID,
-            scope: scope,
-            transaction: transaction,
-            completion: completion
-        )
-    }
-
-    /// Reload 单个 Row，并等待 UIKit 更新完成。
-    ///
-    /// - Returns: mutation 的最终摘要。
-    public func reloadRows<RowID>(
-        forRowID rowID: RowID,
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        transaction: ListTransaction = .automatic
-    ) async -> ListRefreshSummary where RowID: Hashable & Sendable {
-        await reloadRows(
-            forRowIDs: [rowID],
-            in: sectionID,
-            scope: scope,
-            transaction: transaction
-        )
-    }
-
-    /// 通过完整 reload/configuration 路径批量刷新匹配 Row ID 的展示 identity。
-    ///
-    /// 输入 ID 会去重，scope 和 Section 过滤在请求真正执行时应用。
-    ///
-    /// - Parameters:
-    ///   - rowIDs: 要 reload 的 Row ID。
-    ///   - sectionID: 可选的 Section 过滤条件。
-    ///   - scope: reload 全部匹配 identity，或只 reload 当前可见目标。
-    ///   - transaction: snapshot 动画和 mutation 排队策略。
-    ///   - completion: mutation 的最终摘要。
-    /// - Returns: 包含去重输入数量的 `.submitted` 摘要。
-    @discardableResult
-    public func reloadRows<RowID>(
-        forRowIDs rowIDs: [RowID],
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        transaction: ListTransaction = .automatic,
-        completion: ((ListRefreshSummary) -> Void)? = nil
-    ) -> ListRefreshSummary where RowID: Hashable & Sendable {
-        refreshRows(
-            matching: rowIDs.map(AnyListID.init),
-            in: sectionID.map(AnyListID.init),
-            scope: scope,
-            action: .reload,
-            transaction: transaction,
-            completion: completion
-        )
-    }
-
-    /// Reload 匹配 Row，并等待 UIKit 更新完成。
-    ///
-    /// - Returns: 包含最终匹配和 reload 数量的摘要。
-    public func reloadRows<RowID>(
-        forRowIDs rowIDs: [RowID],
-        in sectionID: SectionID? = nil,
-        scope: ListRefreshScope = .allMatching,
-        transaction: ListTransaction = .automatic
-    ) async -> ListRefreshSummary where RowID: Hashable & Sendable {
-        await awaitRowRefresh(
-            rowIDs: rowIDs.map(AnyListID.init),
-            sectionID: sectionID.map(AnyListID.init),
-            scope: scope,
-            action: .reload,
-            transaction: transaction
-        )
-    }
-
-    /// 使用 diffable `reloadSections` 刷新指定 Section。
-    ///
-    /// Section reload 会同时刷新其中的 Row 和 supplementary；不存在或重复的
-    /// section id 会被安全忽略。
-    ///
-    /// - Parameters:
-    ///   - sectionIDs: 要 reload 的 Section ID；重复值只计作一个请求目标。
-    ///   - transaction: snapshot 动画和 mutation 排队策略。
-    ///   - completion: mutation 的最终摘要。
-    /// - Returns: 包含去重输入数量的 `.submitted` 摘要。
-    @discardableResult
-    public func reloadSections(
-        _ sectionIDs: [SectionID],
-        transaction: ListTransaction = .automatic,
+    public func refresh(
+        _ target: ListRefreshTarget, in sectionID: SectionID? = nil,
+        scope: ListRefreshScope = .allMatching, action: ListRefreshAction = .reconfigure(layout: .none),
+        transaction: ListTransaction = .automatic, transition: ListContentTransition = .opacity,
         completion: ((ListRefreshSummary) -> Void)? = nil
     ) -> ListRefreshSummary {
-        refreshSections(
-            sectionIDs.map(AnyListID.init),
-            transaction: transaction,
-            completion: completion
-        )
+        refresh([target], in: sectionID, scope: scope, action: action,
+                transaction: transaction, transition: transition, completion: completion)
     }
 
-    /// Reload 指定 Section，并等待 UIKit 更新完成。
-    ///
-    /// - Returns: 包含最终匹配、reload 数量和 completion state 的摘要。
-    public func reloadSections(
-        _ sectionIDs: [SectionID],
-        transaction: ListTransaction = .automatic
+    /// 主动刷新一个目标，等待配置和布局处理完成。
+    @discardableResult
+    public func refresh(
+        _ target: ListRefreshTarget, in sectionID: SectionID? = nil,
+        scope: ListRefreshScope = .allMatching, action: ListRefreshAction = .reconfigure(layout: .none),
+        transaction: ListTransaction = .automatic, transition: ListContentTransition = .opacity
     ) async -> ListRefreshSummary {
-        let ids = sectionIDs.map(AnyListID.init)
-        let cancelled = ListRefreshSummary(
-            requestedTargetCount: Set(ids).count,
-            animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-        )
-        let bridge = ListAsyncMutationBridge(cancelledResult: cancelled)
-        let subscriberID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard
-                    bridge.register(
-                        continuation,
-                        cancellation: { [weak self] in
-                            Task { @MainActor in
-                                guard let self else { return }
-                                _ = self.mutationScheduler.cancelSubscriber(subscriberID)
-                                self.performNextPendingMutationIfNeeded()
-                            }
-                        })
-                else { return }
-                _ = refreshSections(
-                    ids,
-                    transaction: transaction,
-                    subscriberID: subscriberID,
-                    beginCommit: bridge.beginCommit,
-                    completion: { bridge.resume(returning: $0) }
-                )
-            }
-        } onCancel: {
-            bridge.cancel()
-        }
+        await refresh([target], in: sectionID, scope: scope, action: action,
+                      transaction: transaction, transition: transition)
     }
 
-    private func awaitRowRefresh(
-        rowIDs: [AnyListID],
-        sectionID: AnyListID?,
-        scope: ListRefreshScope,
-        action: ListRowRefreshAction,
-        transaction: ListTransaction
+    /// 出队时匹配最新描述。整表刷新覆盖其他目标，分区重载覆盖区内的逐项刷新。
+    /// 附属视图的 reload 会重载所属分区，覆盖其中的 Row 刷新。最终计数通过 completion 返回。
+    @discardableResult
+    public func refresh(
+        _ targets: [ListRefreshTarget], in sectionID: SectionID? = nil,
+        scope: ListRefreshScope = .allMatching, action: ListRefreshAction = .reconfigure(layout: .none),
+        transaction: ListTransaction = .automatic, transition: ListContentTransition = .opacity,
+        completion: ((ListRefreshSummary) -> Void)? = nil
+    ) -> ListRefreshSummary {
+        submitRefresh(targets, in: sectionID.map(AnyListID.init), scope: scope, action: action,
+                      transaction: transaction, transition: transition, completion: completion)
+    }
+
+    /// 批量刷新匹配目标，返回去重后的匹配数量与实际执行的刷新指标。
+    @discardableResult
+    public func refresh(
+        _ targets: [ListRefreshTarget], in sectionID: SectionID? = nil,
+        scope: ListRefreshScope = .allMatching, action: ListRefreshAction = .reconfigure(layout: .none),
+        transaction: ListTransaction = .automatic, transition: ListContentTransition = .opacity
     ) async -> ListRefreshSummary {
-        let cancelled = ListRefreshSummary(
-            requestedTargetCount: Set(rowIDs).count,
-            animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-        )
-        let bridge = ListAsyncMutationBridge(cancelledResult: cancelled)
-        let subscriberID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard
-                    bridge.register(
-                        continuation,
-                        cancellation: { [weak self] in
-                            Task { @MainActor in
-                                guard let self else { return }
-                                _ = self.mutationScheduler.cancelSubscriber(subscriberID)
-                                self.performNextPendingMutationIfNeeded()
-                            }
-                        })
-                else { return }
-                _ = refreshRows(
-                    matching: rowIDs,
-                    in: sectionID,
-                    scope: scope,
-                    action: action,
-                    transaction: transaction,
-                    subscriberID: subscriberID,
-                    beginCommit: bridge.beginCommit,
-                    completion: { bridge.resume(returning: $0) }
-                )
-            }
-        } onCancel: {
-            bridge.cancel()
-        }
+        await awaitRefresh(targets, in: sectionID.map(AnyListID.init), scope: scope, action: action,
+                           transaction: transaction, transition: transition)
     }
 
     /// 执行一次描述树提交；coordinator 忙碌时保存描述树并返回初始 `.submitted` 摘要。
@@ -903,11 +548,12 @@ where SectionID: Hashable & Sendable {
             new: Self.makeCoreSnapshots(from: newSections),
             options: options,
             diagnosticsIssues: diagnosticsIssues,
-            supplementaryReplacementSections: supplementaryReplacementSections
+            supplementaryReplacementSections: supplementaryReplacementSections,
+            visibleSupplementaries: supplementaryDisplays.visibleIdentities
         )
         shouldInvalidateLayout =
             shouldInvalidateLayout
-            || !applyPlan.snapshotLayoutInvalidationItems.isEmpty
+            || applyPlan.requiresLayoutInvalidation
         let previousDataSourceSnapshot = dataSource.snapshot()
         let previousOutlineStates: [AnyListID: ListOutlineExpansionState] = Dictionary(
             uniqueKeysWithValues: newSections.compactMap {
@@ -972,7 +618,7 @@ where SectionID: Hashable & Sendable {
         applyGeneration += 1
         let generation = applyGeneration
         let measuredSections = newSections.filter { section in
-            switch section.layoutSource {
+            switch section.layout {
             case .builtIn(.waterfallConfiguration): true
             case .environment: measuredSectionIDs.contains(AnyListID(section.id))
             default: false
@@ -982,13 +628,14 @@ where SectionID: Hashable & Sendable {
             guard let previous = sections.first(where: { $0.id == next.id }),
                 previous.rows.count == next.rows.count else { return true }
             return zip(previous.rows, next.rows).contains { old, new in
-                old.identity != new.identity || new.remeasuresOnEveryApply || old.refreshID != new.refreshID
+                old.identity != new.identity || new.remeasuresOnEveryApply || old.refreshRule.id != new.refreshRule.id
                     || old.isSelected != new.isSelected
             }
         }
         shouldInvalidateLayout = shouldInvalidateLayout || measuredContentChanged
         cellMeasurements?.synchronize(rows: measuredSections.flatMap(\.rows),
             reload: options.applicationMode == .reloadData)
+        supplementaryRefreshTracker.schedule(applyPlan)
         sections = newSections
         let activeSectionIDs = Set(newSections.map { AnyListID($0.id) })
         measuredSectionIDs.formIntersection(activeSectionIDs)
@@ -1094,11 +741,11 @@ where SectionID: Hashable & Sendable {
                     coordinator: immediateCoordinator
                 )
                 let supplementaryRefresh = self.refreshVisibleSupplementariesIfNeeded(
-                    applyPlan: applyPlan
+                    applyPlan: applyPlan, animatingContent: false, coordinator: immediateCoordinator
                 )
+                metrics.contentTransitionCount = refresh.transitionCount + supplementaryRefresh.transitionCount
                 metrics.visibleReconfiguredRowCount = refresh.reconfiguredCount
                 metrics.visibleReloadedRowCount = refresh.reloadedCount
-                metrics.contentTransitionCount = refresh.transitionCount
                 metrics.visibleReconfiguredSupplementaryCount = supplementaryRefresh.reconfiguredCount
                 metrics.layoutInvalidated =
                     metrics.layoutInvalidated
@@ -1127,7 +774,7 @@ where SectionID: Hashable & Sendable {
         let finishApply: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             // 已提交的描述树已经成为下次 diff 的基线；即使结果被取代，
-            // 仍须完成其可见刷新和布局，否则相同 refreshID 的后续请求会漏更新。
+            // 仍须完成其可见刷新和布局，否则相同内容版本 的后续请求会漏更新。
             guard self.applyGeneration == generation else {
                 finishAsSuperseded()
                 return
@@ -1200,11 +847,11 @@ where SectionID: Hashable & Sendable {
                     coordinator: animationCoordinator
                 )
                 let supplementaryRefresh = self.refreshVisibleSupplementariesIfNeeded(
-                    applyPlan: applyPlan
+                    applyPlan: applyPlan, animatingContent: resolvedTransaction.contentAnimation, coordinator: animationCoordinator
                 )
+                metrics.contentTransitionCount = refresh.transitionCount + supplementaryRefresh.transitionCount
                 metrics.visibleReconfiguredRowCount = refresh.reconfiguredCount
                 metrics.visibleReloadedRowCount = refresh.reloadedCount
-                metrics.contentTransitionCount = refresh.transitionCount
                 metrics.visibleReconfiguredSupplementaryCount = supplementaryRefresh.reconfiguredCount
                 metrics.layoutInvalidated =
                     metrics.layoutInvalidated
@@ -1272,535 +919,24 @@ where SectionID: Hashable & Sendable {
         return summary
     }
 
-    /// 使用当前描述树生成 reloadAll summary，不重新执行调用方 builder。
-    private func makeReloadAllPlan(transaction: ListTransaction) -> ListApplyPlan {
-        let currentSnapshots = Self.makeCoreSnapshots(from: sections)
-        let options = ListApplyOptions(
-            transaction: transaction,
-            applicationMode: .reloadData
+    /// 整表刷新保留现有结构，不执行 apply 的逐项刷新规则。
+    private func makeFullRefreshSummary(reduceMotionApplied: Bool) -> ListApplySummary {
+        ListApplySummary(
+            keptSectionCount: sections.count,
+            keptRowCount: sections.reduce(0) { $0 + $1.rows.count },
+            diagnosticsIssues: ListDiagnostics.validate(sections),
+            animation: ListAnimationSummary(reduceMotionApplied: reduceMotionApplied)
         )
-        return ListApplyPlanner.makePlan(
-            old: currentSnapshots,
-            new: currentSnapshots,
-            options: options,
-            diagnosticsIssues: ListDiagnostics.validate(sections)
-        )
-    }
-
-    /// 在真正执行时根据 Row ID、Section 和 scope 解析当前 snapshot 中的目标 identity。
-    private func refreshRows(
-        matching rowIDs: [AnyListID],
-        in sectionID: AnyListID?,
-        scope: ListRefreshScope,
-        action: ListRowRefreshAction,
-        transaction: ListTransaction,
-        subscriberID: UUID? = nil,
-        beginCommit: (() -> Bool)? = nil,
-        completion: ((ListRefreshSummary) -> Void)?
-    ) -> ListRefreshSummary {
-        let requestedTargetCount = Set(rowIDs).count
-        guard collectionView != nil else {
-            return cancelRefreshBeforeCommit(
-                requestedTargetCount: requestedTargetCount, completion: completion)
-        }
-        let subscriber = ListRowRefreshSubscriber(
-            id: subscriberID,
-            rowIDs: Set(rowIDs),
-            action: action,
-            beginCommit: beginCommit,
-            completion: completion
-        )
-        if mutationCoordinator.isExecuting || mutationScheduler.hasPendingRequests {
-            enqueuePendingMutation(
-                ListPendingMutationRequest(
-                    rowIDs: rowIDs,
-                    sectionID: sectionID,
-                    scope: scope,
-                    action: action,
-                    transaction: transaction,
-                    subscriberID: subscriberID,
-                    beginCommit: beginCommit,
-                    completion: completion,
-                    execute: { [weak self] subscribers, sectionID, scope, transaction in
-                        guard let self else {
-                            subscribers.forEach { subscriber in
-                                subscriber.completion?(
-                                    ListRefreshSummary(
-                                        requestedTargetCount: subscriber.rowIDs.count,
-                                        animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-                                    ))
-                            }
-                            return
-                        }
-                        _ = self.refreshRows(
-                            subscribers,
-                            in: sectionID,
-                            scope: scope,
-                            transaction: transaction
-                        )
-                    }
-                ))
-            return ListRefreshSummary(requestedTargetCount: requestedTargetCount)
-        }
-
-        return refreshRows([subscriber], in: sectionID, scope: scope, transaction: transaction)
-    }
-
-    /// 从最新 snapshot 解析合并 subscriber，并只在相同 identity 上消解最强 action。
-    private func refreshRows(
-        _ subscribers: [ListRowRefreshSubscriber],
-        in sectionID: AnyListID?,
-        scope: ListRefreshScope,
-        transaction: ListTransaction
-    ) -> ListRefreshSummary {
-        let subscribers = subscribers.filter { $0.beginCommit?() != false }
-        guard !subscribers.isEmpty else {
-            performNextPendingMutationIfNeeded()
-            return ListRefreshSummary(
-                animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-            )
-        }
-        var snapshot = dataSource.snapshot()
-        let visibleIdentities = Set(
-            collectionView?.indexPathsForVisibleItems.compactMap { row(at: $0)?.identity } ?? [])
-        var matchedBySubscriber: [Set<AnyListIdentity>] = []
-        var resolvedActions: [AnyListIdentity: ListRowRefreshAction] = [:]
-        for subscriber in subscribers {
-            let matched = Set(
-                snapshot.itemIdentifiers.filter { identity in
-                    subscriber.rowIDs.contains(identity.rowID)
-                        && (sectionID.map { identity.sectionID == $0 } ?? true)
-                        && rowsByIdentity[identity] != nil
-                        && (scope == .allMatching || visibleIdentities.contains(identity))
-                })
-            matchedBySubscriber.append(matched)
-            for identity in matched {
-                resolvedActions[identity] =
-                    resolvedActions[identity].map {
-                        ListRowRefreshAction.stronger($0, subscriber.action)
-                    } ?? subscriber.action
-            }
-        }
-        guard !resolvedActions.isEmpty else {
-            ListMainActorCallbackBox { [weak self] in
-                subscribers.forEach { subscriber in
-                    subscriber.completion?(
-                        ListRefreshSummary(
-                            requestedTargetCount: subscriber.rowIDs.count,
-                            animation: ListAnimationSummary(completionState: .completed)
-                        ))
-                }
-                self?.performNextPendingMutationIfNeeded()
-            }.schedule()
-            return ListRefreshSummary(requestedTargetCount: subscribers.first?.rowIDs.count ?? 0)
-        }
-        if let cellMeasurements {
-            let resized = resolvedActions.filter { $0.value != .reconfigure(layout: .none) }
-            if !resized.isEmpty {
-                cellMeasurements.invalidate { resized[$0] != nil }
-            }
-        }
-        if scope == .visible {
-            return refreshVisibleRows(
-                subscribers,
-                matchedBySubscriber: matchedBySubscriber,
-                resolvedActions: resolvedActions,
-                transaction: transaction
-            )
-        }
-        let reconfigureItems = resolvedActions.compactMap { identity, action -> AnyListIdentity? in
-            if case .reconfigure = action { return identity }
-            return nil
-        }
-        let reloadItems = resolvedActions.compactMap { identity, action -> AnyListIdentity? in
-            action == .reload ? identity : nil
-        }
-        let invalidatesLayout = resolvedActions.values.contains {
-            $0 == .reconfigure(layout: .invalidate)
-        }
-        snapshot.reconfigureItems(reconfigureItems)
-        snapshot.reloadItems(reloadItems)
-
-        let mutationToken = mutationCoordinator.begin(
-            kind: .rowRefresh,
-            updatePolicy: transaction.updatePolicy
-        )
-        let resolvedTransaction = transaction.resolved(
-            reduceMotionEnabled: UIAccessibility.isReduceMotionEnabled
-        )
-        let finish = { [weak self] in
-            guard let self else {
-                subscribers.enumerated().forEach { index, subscriber in
-                    subscriber.completion?(
-                        Self.makeRefreshSummary(
-                            subscriber: subscriber,
-                            matched: matchedBySubscriber[index],
-                            resolvedActions: resolvedActions,
-                            scope: scope,
-                            layoutInvalidated: invalidatesLayout,
-                            completionState: .completed
-                        ))
-                }
-                return
-            }
-            // 先恢复内部可执行状态，再调用外部 completion，使 completion 内发起的
-            // 下一次刷新不会与当前 UIKit mutation 重叠。
-            self.mutationCoordinator.finish(mutationToken)
-            subscribers.enumerated().forEach { index, subscriber in
-                subscriber.completion?(
-                    Self.makeRefreshSummary(
-                        subscriber: subscriber,
-                        matched: matchedBySubscriber[index],
-                        resolvedActions: resolvedActions,
-                        scope: scope,
-                        layoutInvalidated: invalidatesLayout,
-                        completionState: .completed
-                    ))
-            }
-            self.performNextPendingMutationIfNeeded()
-        }
-        let didRefreshBox = ListMainActorCallbackBox { [weak self] in
-            guard let self, invalidatesLayout else {
-                finish()
-                return
-            }
-            self.performLayoutUpdate(
-                invalidating: true,
-                animated: resolvedTransaction.layoutAnimation,
-                completion: { _ in finish() }
-            )
-        }
-        dataSource.apply(
-            snapshot,
-            animatingDifferences: resolvedTransaction.snapshotAnimation
-        ) {
-            didRefreshBox.schedule()
-        }
-        return ListRefreshSummary(requestedTargetCount: subscribers.first?.rowIDs.count ?? 0)
-    }
-
-    private static func makeRefreshSummary(
-        subscriber: ListRowRefreshSubscriber,
-        matched: Set<AnyListIdentity>,
-        resolvedActions: [AnyListIdentity: ListRowRefreshAction],
-        scope: ListRefreshScope,
-        layoutInvalidated: Bool,
-        completionState: ListApplyCompletionState
-    ) -> ListRefreshSummary {
-        let reconfigured = matched.filter {
-            if case .reconfigure = resolvedActions[$0] { return true }
-            return false
-        }.count
-        let reloaded = matched.filter { resolvedActions[$0] == .reload }.count
-        return ListRefreshSummary(
-            requestedTargetCount: subscriber.rowIDs.count,
-            matchedTargetCount: matched.count,
-            refreshMetrics: ListRefreshMetrics(
-                snapshotReconfiguredRowCount: scope == .allMatching ? reconfigured : 0,
-                visibleReconfiguredRowCount: scope == .visible ? reconfigured : 0,
-                reloadedRowCount: reloaded
-            ),
-            animation: ListAnimationSummary(
-                completionState: completionState,
-                layoutInvalidated: layoutInvalidated
-            )
-        )
-    }
-
-    /// 可见范围的重配直接配置现有单元格；重载仍通过差异快照提交。
-    private func refreshVisibleRows(
-        _ subscribers: [ListRowRefreshSubscriber],
-        matchedBySubscriber: [Set<AnyListIdentity>],
-        resolvedActions: [AnyListIdentity: ListRowRefreshAction],
-        transaction: ListTransaction
-    ) -> ListRefreshSummary {
-        guard let collectionView else {
-            subscribers.forEach { subscriber in
-                subscriber.completion?(
-                    ListRefreshSummary(
-                        requestedTargetCount: subscriber.rowIDs.count,
-                        animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-                    ))
-            }
-            return ListRefreshSummary(requestedTargetCount: subscribers.first?.rowIDs.count ?? 0)
-        }
-        let resolvedTransaction = transaction.resolved(
-            reduceMotionEnabled: UIAccessibility.isReduceMotionEnabled
-        )
-        let mutationToken = mutationCoordinator.begin(
-            kind: .rowRefresh,
-            updatePolicy: transaction.updatePolicy
-        )
-        var reloadIndexPaths: [IndexPath] = []
-        var needsLayoutInvalidation = false
-        var contentTransitionCount = 0
-        let animationCoordinator = ListAnimationCompletionCoordinator { [weak self] in
-            guard let self else { return }
-            self.performLayoutUpdate(
-                invalidating: needsLayoutInvalidation,
-                animated: resolvedTransaction.layoutAnimation
-            ) { layoutAnimated in
-                self.mutationCoordinator.finish(mutationToken)
-                subscribers.enumerated().forEach { index, subscriber in
-                    let matched = matchedBySubscriber[index]
-                    let reconfigured = matched.filter {
-                        if case .reconfigure = resolvedActions[$0] { return true }
-                        return false
-                    }.count
-                    let reloaded = matched.filter { resolvedActions[$0] == .reload }.count
-                    let subscriberInvalidatesLayout = matched.contains {
-                        resolvedActions[$0] == .reconfigure(layout: .invalidate)
-                    }
-                    subscriber.completion?(
-                        ListRefreshSummary(
-                            requestedTargetCount: subscriber.rowIDs.count,
-                            matchedTargetCount: matched.count,
-                            refreshMetrics: ListRefreshMetrics(
-                                visibleReconfiguredRowCount: reconfigured,
-                                reloadedRowCount: reloaded
-                            ),
-                            animation: ListAnimationSummary(
-                                completionState: .completed,
-                                contentTransitionCount: contentTransitionCount,
-                                layoutInvalidated: subscriberInvalidatesLayout,
-                                layoutAnimated: subscriberInvalidatesLayout && layoutAnimated,
-                                reduceMotionApplied: resolvedTransaction.reduceMotionApplied
-                            )
-                        ))
-                }
-                self.performNextPendingMutationIfNeeded()
-            }
-        }
-        for (identity, action) in resolvedActions {
-            guard
-                let indexPath = dataSource.indexPath(for: identity),
-                let row = rowsByIdentity[identity],
-                let cell = collectionView.cellForItem(at: indexPath)
-            else { continue }
-            switch action {
-            case .reload:
-                reloadIndexPaths.append(indexPath)
-            case .reconfigure(let layout):
-                let configure = {
-                    row.configureVisibleCell(cell, self.context(for: indexPath, identity: identity))
-                }
-                if resolvedTransaction.contentAnimation,
-                    case .opacity(let duration) = row.contentTransition.storage,
-                    duration > 0
-                {
-                    animationCoordinator.enter()
-                    UIView.transition(
-                        with: cell.contentView,
-                        duration: duration,
-                        options: [.transitionCrossDissolve, .beginFromCurrentState, .allowAnimatedContent],
-                        animations: configure,
-                        completion: { _ in animationCoordinator.leave() }
-                    )
-                    contentTransitionCount += 1
-                } else if resolvedTransaction.contentAnimation {
-                    configure()
-                } else {
-                    UIView.performWithoutAnimation(configure)
-                }
-                needsLayoutInvalidation = needsLayoutInvalidation || layout == .invalidate
-            }
-        }
-        if !reloadIndexPaths.isEmpty {
-            var snapshot = dataSource.snapshot()
-            let reloadIdentities = reloadIndexPaths.compactMap {
-                dataSource.itemIdentifier(for: $0)
-            }
-            if !reloadIdentities.isEmpty {
-                snapshot.reloadItems(reloadIdentities)
-                animationCoordinator.enter()
-                let didReloadBox = ListMainActorCallbackBox {
-                    animationCoordinator.leave()
-                }
-                dataSource.apply(
-                    snapshot,
-                    animatingDifferences: resolvedTransaction.contentAnimation
-                ) {
-                    didReloadBox.schedule()
-                }
-                if resolvedTransaction.contentAnimation {
-                    contentTransitionCount += reloadIdentities.count
-                }
-            }
-        }
-        animationCoordinator.finishScheduling()
-        return ListRefreshSummary(requestedTargetCount: subscribers.first?.rowIDs.count ?? 0)
-    }
-
-    /// 在执行时过滤并去重当前 snapshot 中仍存在的 Section，然后提交 reloadSections。
-    private func refreshSections(
-        _ sectionIDs: [AnyListID],
-        transaction: ListTransaction,
-        subscriberID: UUID? = nil,
-        beginCommit: (() -> Bool)? = nil,
-        completion: ((ListRefreshSummary) -> Void)?
-    ) -> ListRefreshSummary {
-        guard collectionView != nil else {
-            return cancelRefreshBeforeCommit(
-                requestedTargetCount: Set(sectionIDs).count, completion: completion)
-        }
-        let subscriber = ListSectionReloadSubscriber(
-            id: subscriberID,
-            sectionIDs: Set(sectionIDs),
-            beginCommit: beginCommit,
-            completion: completion
-        )
-        if mutationCoordinator.isExecuting || mutationScheduler.hasPendingRequests {
-            enqueuePendingMutation(
-                ListPendingMutationRequest(
-                    sectionIDs: sectionIDs,
-                    transaction: transaction,
-                    subscriberID: subscriberID,
-                    beginCommit: beginCommit,
-                    completion: completion,
-                    execute: { [weak self] subscribers, transaction in
-                        guard let self else {
-                            subscribers.forEach { subscriber in
-                                subscriber.completion?(
-                                    ListRefreshSummary(
-                                        requestedTargetCount: subscriber.sectionIDs.count,
-                                        animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-                                    ))
-                            }
-                            return
-                        }
-                        _ = self.refreshSections(subscribers, transaction: transaction)
-                    }
-                ))
-            return ListRefreshSummary(requestedTargetCount: subscriber.sectionIDs.count)
-        }
-        return refreshSections([subscriber], transaction: transaction)
-    }
-
-    private func refreshSections(
-        _ subscribers: [ListSectionReloadSubscriber],
-        transaction: ListTransaction
-    ) -> ListRefreshSummary {
-        let subscribers = subscribers.filter { $0.beginCommit?() != false }
-        guard !subscribers.isEmpty else {
-            performNextPendingMutationIfNeeded()
-            return ListRefreshSummary(
-                animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-            )
-        }
-        var snapshot = dataSource.snapshot()
-        let currentSectionIDs = Set(snapshot.sectionIdentifiers)
-        let matchedBySubscriber = subscribers.map { $0.sectionIDs.intersection(currentSectionIDs) }
-        let refreshSectionIDs = Set(matchedBySubscriber.flatMap { $0 })
-        guard !refreshSectionIDs.isEmpty else {
-            ListMainActorCallbackBox { [weak self] in
-                subscribers.forEach { subscriber in
-                    subscriber.completion?(
-                        ListRefreshSummary(
-                            requestedTargetCount: subscriber.sectionIDs.count,
-                            animation: ListAnimationSummary(completionState: .completed)
-                        ))
-                }
-                self?.performNextPendingMutationIfNeeded()
-            }.schedule()
-            return ListRefreshSummary(requestedTargetCount: subscribers.first?.sectionIDs.count ?? 0)
-        }
-        let orderedRefreshSectionIDs = snapshot.sectionIdentifiers.filter(refreshSectionIDs.contains)
-        let selectedItemIdentities = captureSelectedItemIdentities()
-        let orthogonalOffsets = captureOrthogonalOffsets(in: refreshSectionIDs)
-
-        let outlineApplications = orderedRefreshSectionIDs.compactMap {
-            sectionID -> ListOutlineSnapshotApplication? in
-            guard
-                sections.contains(where: {
-                    AnyListID($0.id) == sectionID && $0.hasOutlineHierarchy
-                })
-            else { return nil }
-            return ListOutlineSnapshotApplication(
-                sectionID: sectionID,
-                snapshot: dataSource.snapshot(for: sectionID),
-                animatingDifferences: false
-            )
-        }
-        cellMeasurements?.invalidate { refreshSectionIDs.contains($0.sectionID) }
-        snapshot.reloadSections(orderedRefreshSectionIDs)
-        isApplyingSnapshot = true
-        let mutationToken = mutationCoordinator.begin(
-            kind: .sectionReload,
-            updatePolicy: transaction.updatePolicy
-        )
-        let resolvedTransaction = transaction.resolved(
-            reduceMotionEnabled: UIAccessibility.isReduceMotionEnabled
-        )
-        let finishRefresh: @MainActor () -> Void = { [weak self] in
-            guard let self else {
-                subscribers.enumerated().forEach { index, subscriber in
-                    subscriber.completion?(
-                        ListRefreshSummary(
-                            requestedTargetCount: subscriber.sectionIDs.count,
-                            matchedTargetCount: matchedBySubscriber[index].count,
-                            refreshMetrics: ListRefreshMetrics(
-                                reloadedSectionCount: matchedBySubscriber[index].count
-                            ),
-                            animation: ListAnimationSummary(
-                                completionState: .completed,
-                                layoutInvalidated: true
-                            )
-                        ))
-                }
-                return
-            }
-            self.isApplyingSnapshot = false
-            self.restoreSelection(for: selectedItemIdentities)
-            self.synchronizeControlledSelection()
-            self.reconcileSelection()
-            self.rebindVisibleSupplementaryTapHandlers()
-            self.restoreOrthogonalOffsets(orthogonalOffsets)
-            self.mutationCoordinator.finish(mutationToken)
-            subscribers.enumerated().forEach { index, subscriber in
-                subscriber.completion?(
-                    ListRefreshSummary(
-                        requestedTargetCount: subscriber.sectionIDs.count,
-                        matchedTargetCount: matchedBySubscriber[index].count,
-                        refreshMetrics: ListRefreshMetrics(
-                            reloadedSectionCount: matchedBySubscriber[index].count
-                        ),
-                        animation: ListAnimationSummary(
-                            completionState: .completed,
-                            layoutInvalidated: true
-                        )
-                    ))
-            }
-            self.performNextPendingMutationIfNeeded()
-        }
-        let didRefreshBox = ListMainActorCallbackBox { [weak self] in
-            guard let self else {
-                finishRefresh()
-                return
-            }
-            guard !outlineApplications.isEmpty else {
-                finishRefresh()
-                return
-            }
-            self.applyOutlineSnapshots(
-                outlineApplications,
-                at: 0,
-                generation: self.applyGeneration,
-                completion: finishRefresh
-            )
-        }
-        dataSource.apply(
-            snapshot,
-            animatingDifferences: resolvedTransaction.snapshotAnimation
-        ) {
-            didRefreshBox.schedule()
-        }
-        return ListRefreshSummary(requestedTargetCount: subscribers.first?.sectionIDs.count ?? 0)
     }
 
     /// 执行完整 reloadData、布局、selection、supplementary 和滚动锚点恢复流程。
-    private func performReloadAll(_ request: ListReloadAllRequest) {
+    func performFullRefresh(_ request: ListFullRefreshRequest) {
         guard request.beginCommit?() != false else {
             performNextPendingMutationIfNeeded()
+            return
+        }
+        guard let collectionView else {
+            _ = cancelApplyBeforeCommit(transaction: request.transaction, completion: request.completion)
             return
         }
         let resolvedTransaction = request.transaction.resolved(
@@ -1810,29 +946,9 @@ where SectionID: Hashable & Sendable {
             transaction: request.transaction,
             applicationMode: .reloadData
         )
-        let applyPlan = makeReloadAllPlan(transaction: request.transaction)
-        let summary = applyPlan.initialSummary.replacingAnimation(
-            ListAnimationSummary(reduceMotionApplied: resolvedTransaction.reduceMotionApplied)
-        )
+        let summary = makeFullRefreshSummary(reduceMotionApplied: resolvedTransaction.reduceMotionApplied)
         lastApplySummary = summary
         ListApplyLogger.logDiagnostics(issues: summary.diagnosticsIssues, options: options)
-
-        guard let collectionView else {
-            let completedSummary = applyPlan.completedSummary(
-                visibleReconfiguredRowCount: 0,
-                visibleReloadedRowCount: 0,
-                visibleReconfiguredSupplementaryCount: 0,
-                animation: ListAnimationSummary(
-                    completionState: .completed,
-                    reduceMotionApplied: resolvedTransaction.reduceMotionApplied
-                )
-            )
-            lastApplySummary = completedSummary
-            ListApplyLogger.logApplySummary(completedSummary, options: options)
-            request.completion?(completedSummary)
-            performNextPendingMutationIfNeeded()
-            return
-        }
 
         let visibleAnchor: ListVisibleRowAnchor?
         switch resolvedTransaction.scrollBehavior.storage {
@@ -1852,7 +968,7 @@ where SectionID: Hashable & Sendable {
         cellMeasurements?.clear()
         isApplyingSnapshot = true
         let mutationToken = mutationCoordinator.begin(
-            kind: .reloadAll,
+            kind: .fullRefresh,
             updatePolicy: request.transaction.updatePolicy
         )
         let metrics = CollectionApplyAnimationMetrics()
@@ -1877,11 +993,8 @@ where SectionID: Hashable & Sendable {
 
             metrics.layoutAnimated = layoutAnimated
             metrics.contentTransitionCount = transitionCount
-            let completedSummary = applyPlan.completedSummary(
-                visibleReconfiguredRowCount: metrics.visibleReconfiguredRowCount,
-                visibleReloadedRowCount: 0,
-                visibleReconfiguredSupplementaryCount: metrics.visibleReconfiguredSupplementaryCount,
-                animation: ListAnimationSummary(
+            let completedSummary = summary.replacingAnimation(
+                ListAnimationSummary(
                     completionState: .completed,
                     contentTransitionCount: metrics.contentTransitionCount,
                     layoutInvalidated: true,
@@ -1889,6 +1002,10 @@ where SectionID: Hashable & Sendable {
                     scrollAnimated: metrics.scrollOutcome.animated,
                     anchorCompensation: metrics.scrollOutcome.anchorCompensation,
                     reduceMotionApplied: resolvedTransaction.reduceMotionApplied
+                ),
+                refreshMetrics: ListRefreshMetrics(
+                    visibleReconfiguredRowCount: metrics.visibleReconfiguredRowCount,
+                    visibleReconfiguredSupplementaryCount: metrics.visibleReconfiguredSupplementaryCount
                 )
             )
             self.lastApplySummary = completedSummary
@@ -1905,7 +1022,7 @@ where SectionID: Hashable & Sendable {
             self.synchronizeControlledSelection()
             self.reconcileSelection()
             self.rebindVisibleSupplementaryTapHandlers()
-            self.refreshSectionIndexView()
+            self.updateSectionIndexTitles()
             metrics.visibleReconfiguredRowCount = collectionView.indexPathsForVisibleItems.count
             metrics.visibleReconfiguredSupplementaryCount = self.visibleSupplementaryTargets().count
             metrics.scrollOutcome = self.performScrollBehavior(
@@ -1964,43 +1081,7 @@ where SectionID: Hashable & Sendable {
         mutationScheduler.enqueue(request)
     }
 
-    /// reloadAll 作为普通队列节点；UIKit 有未提交更新时保持在队首重试。
-    private func enqueueReloadAll(_ request: ListReloadAllRequest) {
-        let resolved = request.transaction.resolved(
-            reduceMotionEnabled: UIAccessibility.isReduceMotionEnabled
-        )
-        let supersededSummary = makeReloadAllPlan(transaction: request.transaction)
-            .initialSummary
-            .replacingAnimation(
-                ListAnimationSummary(
-                    completionState: .superseded,
-                    reduceMotionApplied: resolved.reduceMotionApplied
-                ), refreshMetrics: .zero)
-        let cancelledSummary = ListApplySummary(
-            animation: ListAnimationSummary(
-                completionState: .cancelledBeforeCommit,
-                reduceMotionApplied: resolved.reduceMotionApplied
-            ))
-        mutationScheduler.enqueue(
-            ListPendingMutationRequest(
-                kind: .reloadAll,
-                updatePolicy: request.transaction.updatePolicy,
-                requiresCommittedUpdates: true,
-                subscriberID: request.subscriberID,
-                onCancel: { request.completion?(cancelledSummary) },
-                start: { [weak self] in
-                    guard let self else {
-                        request.completion?(cancelledSummary)
-                        return
-                    }
-                    self.performReloadAll(request)
-                },
-                supersede: { request.completion?(supersededSummary) }
-            ))
-        performNextPendingMutationIfNeeded()
-    }
-
-    /// 列表已释放时，拒绝新的 apply 或 reloadAll，并完成尚未提交的排队请求。
+    /// 列表已释放时，拒绝新的 apply 或全量刷新，并完成尚未提交的排队请求。
     private func cancelApplyBeforeCommit(
         transaction: ListTransaction,
         completion: ((ListApplySummary) -> Void)?
@@ -2018,22 +1099,8 @@ where SectionID: Hashable & Sendable {
         return summary
     }
 
-    /// 列表已释放时，保留刷新请求的目标数量并以取消状态完成回调。
-    private func cancelRefreshBeforeCommit(
-        requestedTargetCount: Int,
-        completion: ((ListRefreshSummary) -> Void)?
-    ) -> ListRefreshSummary {
-        let summary = ListRefreshSummary(
-            requestedTargetCount: requestedTargetCount,
-            animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-        )
-        mutationScheduler.cancelPendingRequests()
-        completion?(summary)
-        return summary
-    }
-
     /// scheduler 空闲且列表仍存在时启动队首节点；列表释放后取消全部待提交请求。
-    private func performNextPendingMutationIfNeeded() {
+    func performNextPendingMutationIfNeeded() {
         guard let collectionView else {
             mutationScheduler.cancelPendingRequests()
             return
@@ -2140,27 +1207,27 @@ where SectionID: Hashable & Sendable {
 
     /// 监听 UIKit 一次批量预取请求。
     @discardableResult
-    public func onPrefetchItems(_ handler: @escaping @MainActor ([ListContext]) -> Void) -> Self {
-        prefetchItemsHandler = handler
+    public func onPrefetch(_ handler: @escaping @MainActor ([ListContext]) -> Void) -> Self {
+        prefetchRowsHandler = handler
         return self
     }
 
     /// 监听 UIKit 一次批量取消预取请求。
     @discardableResult
-    public func onCancelPrefetchingItems(_ handler: @escaping @MainActor ([ListContext]) -> Void)
+    public func onCancelPrefetch(_ handler: @escaping @MainActor ([ListContext]) -> Void)
         -> Self
     {
-        cancelPrefetchingItemsHandler = handler
+        cancelPrefetchRowsHandler = handler
         return self
     }
 
     /// 为 iOS 16+ 多选 item 提供一个批量 context menu。
     @available(iOS 16.0, tvOS 17.0, *)
     @discardableResult
-    public func contextMenuForItems(
+    public func contextMenuForRows(
         _ provider: @escaping @MainActor ([ListContext], CGPoint) -> UIContextMenuConfiguration?
     ) -> Self {
-        contextMenuItemsProvider = provider
+        contextMenuRowsProvider = provider
         return self
     }
 
@@ -2371,7 +1438,7 @@ where SectionID: Hashable & Sendable {
         collectionDelegate?.collectionViewDidEndMultipleSelectionInteraction?(collectionView)
     }
 
-    /// 保存正在显示的条目描述，并分发显示事件。
+    /// 记录本轮展示的上下文，并分发显示事件。
     public func collectionView(
         _ collectionView: UICollectionView,
         willDisplay cell: UICollectionViewCell,
@@ -2379,9 +1446,11 @@ where SectionID: Hashable & Sendable {
     ) {
         scheduleOrthogonalOffsetRestoration()
         if let row = row(at: indexPath) {
-            displayedRowsByCell[ObjectIdentifier(cell)] = row
             configureRowDragDrop(on: cell, row: row)
-            row.displayHandler?(cell, context(for: indexPath, identity: row.identity))
+            rowDisplays.begin(
+                cell, context: context(for: indexPath, identity: row.identity),
+                onAppear: row.displayHandler, onDisappear: row.endDisplayHandler
+            )
         }
         displayDelegate?.collectionView?(collectionView, willDisplay: cell, forItemAt: indexPath)
         if !sameObject(displayDelegate, collectionDelegate) {
@@ -2389,17 +1458,14 @@ where SectionID: Hashable & Sendable {
         }
     }
 
-    /// 优先使用显示时保存的条目描述分发结束显示事件，避免位置变化后关联到其他条目。
+    /// 使用开始显示时的上下文和回调结束本轮展示。
     public func collectionView(
         _ collectionView: UICollectionView,
         didEndDisplaying cell: UICollectionViewCell,
         forItemAt indexPath: IndexPath
     ) {
         configureRowDragDrop(on: cell, row: nil)
-        let row = displayedRowsByCell.removeValue(forKey: ObjectIdentifier(cell)) ?? row(at: indexPath)
-        if let row {
-            row.endDisplayHandler?(cell, context(for: indexPath, identity: row.identity))
-        }
+        rowDisplays.end(cell)
         displayDelegate?.collectionView?(collectionView, didEndDisplaying: cell, forItemAt: indexPath)
         if !sameObject(displayDelegate, collectionDelegate) {
             collectionDelegate?.collectionView?(
@@ -2417,10 +1483,14 @@ where SectionID: Hashable & Sendable {
         at indexPath: IndexPath
     ) {
         if let supplementary = supplementary(kind: elementKind, at: indexPath) {
-            displayedSupplementariesByView[ObjectIdentifier(view)] = supplementary
             let itemPath = supplementaryItemIndexPath(kind: elementKind, at: indexPath)
-            displayedSupplementaryIndexPaths[ObjectIdentifier(view)] = itemPath
-            supplementary.displayHandler?(view, context(for: itemPath, identity: supplementary.identity))
+            let context = context(for: itemPath, identity: supplementary.identity)
+            if supplementaryRefreshTracker.consumePending(view, identity: supplementary.identity) {
+                supplementary.configureVisibleView?(view, context)
+            }
+            supplementaryDisplays.begin(
+                view, kind: elementKind, context: context, tap: supplementary.tapHandler,
+                onAppear: supplementary.displayHandler, onDisappear: supplementary.endDisplayHandler)
         }
         displayDelegate?.collectionView?(
             collectionView,
@@ -2445,15 +1515,7 @@ where SectionID: Hashable & Sendable {
         forElementOfKind elementKind: String,
         at indexPath: IndexPath
     ) {
-        let supplementary =
-            displayedSupplementariesByView.removeValue(forKey: ObjectIdentifier(view))
-            ?? supplementary(kind: elementKind, at: indexPath)
-        let itemPath = displayedSupplementaryIndexPaths.removeValue(forKey: ObjectIdentifier(view))
-            ?? supplementaryItemIndexPath(kind: elementKind, at: indexPath)
-        if let supplementary {
-            supplementary.endDisplayHandler?(
-                view, context(for: itemPath, identity: supplementary.identity))
-        }
+        supplementaryDisplays.end(view, kind: elementKind)
         displayDelegate?.collectionView?(
             collectionView,
             didEndDisplayingSupplementaryView: view,
@@ -2483,7 +1545,7 @@ where SectionID: Hashable & Sendable {
             contexts.append(rowContext)
             row.prefetchHandler?(rowContext)
         }
-        if !contexts.isEmpty { prefetchItemsHandler?(contexts) }
+        if !contexts.isEmpty { prefetchRowsHandler?(contexts) }
     }
 
     /// 使用预取时保存的条目描述分发取消事件，并清理对应记录。
@@ -2501,19 +1563,19 @@ where SectionID: Hashable & Sendable {
             contexts.append(rowContext)
             row.cancelPrefetchHandler?(rowContext)
         }
-        if !contexts.isEmpty { cancelPrefetchingItemsHandler?(contexts) }
+        if !contexts.isEmpty { cancelPrefetchRowsHandler?(contexts) }
     }
 
-    /// 优先使用条目的菜单配置，再查询外部代理，并记录菜单关联的条目身份。
+    /// iOS 15 的单项菜单入口。新系统只通过多项接口取得配置。
     @available(iOS, introduced: 13.0, deprecated: 16.0)
     public func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfigurationForItemAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        pruneContextMenuSessions()
+        contextMenuSessions.prune()
         let target = row(at: indexPath).map {
-            CollectionContextMenuTarget(row: $0, indexPath: indexPath)
+            ListMenuTarget<AnyListRow>(row: $0, indexPath: indexPath)
         }
         let configuration =
             target.flatMap {
@@ -2522,97 +1584,94 @@ where SectionID: Hashable & Sendable {
             ?? collectionDelegate?.collectionView?(
                 collectionView, contextMenuConfigurationForItemAt: indexPath, point: point
             )
-        registerContextMenu(configuration, targets: target.map { [$0] } ?? [])
+        contextMenuSessions.register(configuration, targets: target.map { [$0] } ?? [])
         return configuration
     }
 
     /// 依次尝试批量菜单提供者、首个条目提供者及外部代理，并记录菜单会话。
     ///
     /// 外部代理实现多项配置回调时，保留其返回值，包括用于阻止菜单交互的 `nil`。
-    /// 仅在未实现该回调且存在目标位置时，查询旧版单项配置回调。
+    /// iOS 16 起只查询多项配置代理，包括单选场景。
     @available(iOS 16.0, tvOS 17.0, *)
     public func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        pruneContextMenuSessions()
+        contextMenuSessions.prune()
         let targets = indexPaths.compactMap { indexPath in
-            row(at: indexPath).map { CollectionContextMenuTarget(row: $0, indexPath: indexPath) }
+            row(at: indexPath).map { ListMenuTarget<AnyListRow>(row: $0, indexPath: indexPath) }
         }
         // 按优先级惰性求值，未采用的 provider 不应创建配置或产生副作用。
         var configuration =
-            contextMenuItemsProvider?(
+            contextMenuRowsProvider?(
                 targets.map {
                     context(for: $0.indexPath, identity: $0.row.identity)
                 }, point) ?? targets.first.flatMap {
                 $0.row.contextMenuProvider?(context(for: $0.indexPath, identity: $0.row.identity), point)
             }
         if configuration == nil {
-            if let provider = collectionDelegate?.collectionView(_:contextMenuConfigurationForItemsAt:point:) {
-                configuration = provider(collectionView, indexPaths, point)
-            } else {
-                configuration = indexPaths.first.flatMap {
-                    collectionDelegate?.collectionView?(
-                        collectionView, contextMenuConfigurationForItemAt: $0, point: point
-                    )
-                }
-            }
+            configuration = collectionDelegate?.collectionView?(
+                collectionView, contextMenuConfigurationForItemsAt: indexPaths, point: point
+            )
         }
-        registerContextMenu(configuration, targets: targets)
+        contextMenuSessions.register(configuration, targets: targets)
         return configuration
     }
 
     /// 返回菜单会话中指定条目的高亮预览，未提供时查询外部代理。
     ///
     /// 代理实现逐项预览回调时，原样返回其结果；`nil` 表示交由系统处理。
-    /// 仅在未实现逐项回调时查询旧版预览回调。
     @available(iOS 16.0, tvOS 17.0, *)
     public func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfiguration configuration: UIContextMenuConfiguration,
         highlightPreviewForItemAt indexPath: IndexPath
     ) -> UITargetedPreview? {
-        if let preview = contextMenuPreview(configuration, indexPath: indexPath, highlighting: true) {
-            return preview
-        }
-        if let provider = collectionDelegate?.collectionView(_:contextMenuConfiguration:highlightPreviewForItemAt:) {
-            return provider(collectionView, configuration, indexPath)
-        }
-        return collectionDelegate?.collectionView?(
-            collectionView, previewForHighlightingContextMenuWithConfiguration: configuration
-        )
+        contextMenuPreview(configuration, indexPath: indexPath, highlighting: true)
+            ?? collectionDelegate?.collectionView?(
+                collectionView, contextMenuConfiguration: configuration, highlightPreviewForItemAt: indexPath
+            )
     }
 
     /// 返回菜单会话中指定条目的收起预览，未提供时查询外部代理。
     ///
     /// 代理实现逐项预览回调时，原样返回其结果；`nil` 表示交由系统处理。
-    /// 仅在未实现逐项回调时查询旧版预览回调。
     @available(iOS 16.0, tvOS 17.0, *)
     public func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfiguration configuration: UIContextMenuConfiguration,
         dismissalPreviewForItemAt indexPath: IndexPath
     ) -> UITargetedPreview? {
-        if let preview = contextMenuPreview(configuration, indexPath: indexPath, highlighting: false) {
-            return preview
-        }
-        if let provider = collectionDelegate?.collectionView(_:contextMenuConfiguration:dismissalPreviewForItemAt:) {
-            return provider(collectionView, configuration, indexPath)
+        contextMenuPreview(configuration, indexPath: indexPath, highlighting: false)
+            ?? collectionDelegate?.collectionView?(
+                collectionView, contextMenuConfiguration: configuration, dismissalPreviewForItemAt: indexPath
+            )
+    }
+
+    /// 行级目标使用原始位置，与 Table 的 moveTarget 一致。原生代理仍能拿到移动中的当前位置。
+    public func collectionView(
+        _ collectionView: UICollectionView,
+        targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
+        atCurrentIndexPath currentIndexPath: IndexPath,
+        toProposedIndexPath proposedIndexPath: IndexPath
+    ) -> IndexPath {
+        if let target = row(at: originalIndexPath)?.moveTargetProvider {
+            return target(originalIndexPath, proposedIndexPath)
         }
         return collectionDelegate?.collectionView?(
-            collectionView, previewForDismissingContextMenuWithConfiguration: configuration
-        )
+            collectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath: originalIndexPath,
+            atCurrentIndexPath: currentIndexPath, toProposedIndexPath: proposedIndexPath
+        ) ?? proposedIndexPath
     }
 
     /// 分发菜单预览提交事件，并将系统动画协调器传给处理器与外部代理。
-    @available(iOS 13.0, *)
     public func collectionView(
         _ collectionView: UICollectionView,
         willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
         animator: any UIContextMenuInteractionCommitAnimating
     ) {
-        if let target = contextMenuSession(for: configuration)?.targets.first,
+        if let target = contextMenuSessions.session(for: configuration)?.targets.first,
             let indexPath = dataSource.indexPath(for: target.row.identity)
         {
             target.row.contextMenuCommitHandler?(
@@ -2649,13 +1708,12 @@ where SectionID: Hashable & Sendable {
     }
 
     /// 分发即将显示通知；已删除的行仍使用原始上下文参与生命周期收尾。
-    @available(iOS 13.2, *)
     public func collectionView(
         _ collectionView: UICollectionView,
         willDisplayContextMenu configuration: UIContextMenuConfiguration,
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
-        if let target = contextMenuSession(for: configuration)?.targets.first {
+        if let target = contextMenuSessions.session(for: configuration)?.targets.first {
             target.row.contextMenuWillDisplayHandler?(
                 contextMenuContext(for: target), configuration, animator)
         }
@@ -2665,13 +1723,12 @@ where SectionID: Hashable & Sendable {
     }
 
     /// 分发即将结束通知，并在消失动画完成后仅移除本次会话。
-    @available(iOS 13.2, *)
     public func collectionView(
         _ collectionView: UICollectionView,
         willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
-        let session = contextMenuSession(for: configuration)
+        let session = contextMenuSessions.session(for: configuration)
         if let target = session?.targets.first {
             target.row.contextMenuWillEndHandler?(
                 contextMenuContext(for: target), configuration, animator)
@@ -2679,48 +1736,11 @@ where SectionID: Hashable & Sendable {
         collectionDelegate?.collectionView?(
             collectionView, willEndContextMenuInteraction: configuration, animator: animator
         )
-        guard let session else { return }
-        let key = ObjectIdentifier(configuration)
-        let token = session.token
-        // 不捕获 configuration 或 Row；旧动画 completion 不得清理重入创建的新会话。
-        let cleanup: @MainActor () -> Void = { [weak self] in
-            guard self?.contextMenuSessions[key]?.token == token else { return }
-            self?.contextMenuSessions.removeValue(forKey: key)
-        }
-        if let animator {
-            animator.addCompletion(cleanup)
-        } else {
-            cleanup()
-        }
-    }
-
-    /// 清扫创建后未展示、且已由 UIKit 释放配置的会话。
-    private func pruneContextMenuSessions() {
-        contextMenuSessions = contextMenuSessions.filter { $0.value.configuration != nil }
-    }
-
-    /// 以配置对象身份关联捕获的 Row，不读取或修改业务 identifier。
-    private func registerContextMenu(
-        _ configuration: UIContextMenuConfiguration?, targets: [CollectionContextMenuTarget]
-    ) {
-        guard let configuration else { return }
-        contextMenuSessions[ObjectIdentifier(configuration)] = CollectionContextMenuSession(
-            configuration: configuration, targets: targets
-        )
-    }
-
-    /// 校验弱引用以拒绝已释放对象地址复用产生的错误匹配。
-    private func contextMenuSession(for configuration: UIContextMenuConfiguration)
-        -> CollectionContextMenuSession?
-    {
-        guard let session = contextMenuSessions[ObjectIdentifier(configuration)],
-            session.configuration === configuration
-        else { return nil }
-        return session
+        contextMenuSessions.end(session, for: configuration, animator: animator)
     }
 
     /// 生命周期优先使用稳定身份对应的当前位置；删除后保留原始位置供业务清理。
-    private func contextMenuContext(for target: CollectionContextMenuTarget) -> ListContext {
+    private func contextMenuContext(for target: ListMenuTarget<AnyListRow>) -> ListContext {
         context(
             for: dataSource.indexPath(for: target.row.identity) ?? target.indexPath,
             identity: target.row.identity
@@ -2733,8 +1753,8 @@ where SectionID: Hashable & Sendable {
         indexPath: IndexPath? = nil,
         highlighting: Bool
     ) -> UITargetedPreview? {
-        guard let session = contextMenuSession(for: configuration) else { return nil }
-        let target: CollectionContextMenuTarget?
+        guard let session = contextMenuSessions.session(for: configuration) else { return nil }
+        let target: ListMenuTarget<AnyListRow>?
         if let indexPath {
             target = session.targets.first { dataSource.indexPath(for: $0.row.identity) == indexPath }
         } else {
@@ -2835,6 +1855,15 @@ where SectionID: Hashable & Sendable {
         }
 
         return firstVisibleItemIndexPath() ?? IndexPath(item: 0, section: 0)
+    }
+
+    func updateSectionIndexTitles() {
+        if sectionIndexView == nil {
+            // UICollectionView 在下次查询时读取系统标题，这里只更新定位映射。
+            indexTitleEntries = makeIndexTitleEntries()
+        } else {
+            refreshSectionIndexView()
+        }
     }
 
     private func refreshSectionIndexView() {
@@ -2970,7 +1999,7 @@ where SectionID: Hashable & Sendable {
     ///
     /// - Parameter sectionIndex: section 在当前 snapshot 中的位置。
     /// - Returns: section 内 row 数量；越界时返回 0。
-    public func sectionItemsCount(at sectionIndex: Int) -> Int {
+    public func rowCount(at sectionIndex: Int) -> Int {
         sections[safe: sectionIndex]?.rows.count ?? 0
     }
 
@@ -2978,7 +2007,7 @@ where SectionID: Hashable & Sendable {
     ///
     /// - Parameter sectionID: 要查询的 section id。
     /// - Returns: section 内 row 数量；不存在时返回 0。
-    public func itemCount(in sectionID: SectionID) -> Int {
+    public func rowCount(in sectionID: SectionID) -> Int {
         sections.first { $0.id == sectionID }?.rows.count ?? 0
     }
 
@@ -2988,7 +2017,7 @@ where SectionID: Hashable & Sendable {
     }
 
     /// 返回当前位置对应的稳定展示身份。
-    public func itemIdentity(at indexPath: IndexPath) -> AnyListIdentity? {
+    public func rowIdentity(at indexPath: IndexPath) -> AnyListIdentity? {
         row(at: indexPath)?.identity
     }
 
@@ -2997,7 +2026,7 @@ where SectionID: Hashable & Sendable {
         at indexPath: IndexPath,
         as type: RowID.Type = RowID.self
     ) -> RowID? where RowID: Hashable & Sendable {
-        itemIdentity(at: indexPath)?.rowID.typed(type)
+        rowIdentity(at: indexPath)?.rowID.typed(type)
     }
 
     /// 根据完整展示身份查询当前快照中的可见位置；折叠隐藏的后代返回 nil。
@@ -3039,12 +2068,12 @@ where SectionID: Hashable & Sendable {
     ///   - animated: 是否使用滚动动画。
     /// - Returns: 找到可滚动目标并发起滚动时返回 `true`。
     @discardableResult
-    public func scrollToLastItem(
+    public func scrollToLastRow(
         in sectionID: SectionID? = nil,
         at scrollPosition: UICollectionView.ScrollPosition = .bottom,
         animated: Bool = true
     ) -> Bool {
-        guard let indexPath = lastItemIndexPath(inAnySectionID: sectionID.map(AnyListID.init)) else { return false }
+        guard let indexPath = lastRowIndexPath(inAnySectionID: sectionID.map(AnyListID.init)) else { return false }
         return performExplicitScroll(to: indexPath, at: scrollPosition, animated: animated)
     }
 
@@ -3077,42 +2106,6 @@ where SectionID: Hashable & Sendable {
             return nil
         }
         return .init(elementKind: kind, indexPath: indexPath)
-    }
-
-    /// 轻量重配当前可见 supplementary view。
-    ///
-    /// - Parameters:
-    ///   - kind: 业务 supplementary kind；映射布局会匹配该 kind 的所有实际 UIKit 地址。
-    ///   - sectionID: 可选的 section id；为 `nil` 时匹配所有 section。
-    /// - Returns: 实际重配的可见 supplementary view 数量。
-    @discardableResult
-    public func reconfigureVisibleSupplementaries(
-        ofKind kind: String,
-        in sectionID: SectionID? = nil
-    ) -> Int {
-        reconfigureVisibleSupplementaries(ofKind: kind, in: sectionID, matchingIndexPaths: nil)
-    }
-
-    /// 轻量重配当前可见 item-level supplementary view。
-    ///
-    /// - Parameters:
-    ///   - kind: 业务 supplementary kind；映射布局会匹配该 kind 的所有实际 UIKit 地址。
-    ///   - rowID: row 的稳定 id。
-    ///   - sectionID: 可选的 section id；为 `nil` 时匹配所有 section。
-    /// - Returns: 实际重配的可见 supplementary view 数量。
-    @discardableResult
-    public func reconfigureVisibleSupplementaries<RowID>(
-        ofKind kind: String,
-        forRowID rowID: RowID,
-        in sectionID: SectionID? = nil
-    ) -> Int where RowID: Hashable & Sendable {
-        let targetIndexPaths = Set(indexPaths(forRowID: rowID, in: sectionID))
-        guard !targetIndexPaths.isEmpty else { return 0 }
-        return reconfigureVisibleSupplementaries(
-            ofKind: kind,
-            in: sectionID,
-            matchingIndexPaths: targetIndexPaths
-        )
     }
 
     /// 创建由当前 Section 值驱动的布局。apply 后无需重新赋值 layout。
@@ -3173,7 +2166,7 @@ where SectionID: Hashable & Sendable {
         activeSupplementaryAliases[AnyListID(section.id)] = [:]
         activeSupplementaryKinds[AnyListID(section.id)] = .init(items: [], boundaries: [], isCustom: false)
         layoutEnvironments[AnyListID(section.id)] = environment
-        var source = section.layoutSource
+        var source = section.layout
         var depth = 0
         while case .environment(let selector) = source {
             guard depth < 32 else {
@@ -3718,8 +2711,8 @@ where SectionID: Hashable & Sendable {
     ) -> [ListSectionLayoutSignature<SectionID>] {
         sections.map { section in
             let content: [AnySupplementary]
-            if usesListKitLayout, case .builtIn(let layout) = section.layoutSource, !section.supplementaries.isEmpty {
-                // 几何顺序已包含在 layoutSource 中；内容仅按启用的 kind 匹配。
+            if usesListKitLayout, case .builtIn(let layout) = section.layout, !section.supplementaries.isEmpty {
+                // 几何顺序已包含在 layout 中；内容仅按启用的 kind 匹配。
                 let options = layout.options
                 let kinds = Set(options.boundaries.map(\.kind) + options.items.map(\.kind))
                 content = section.supplementaries.filter { kinds.contains($0.kind) }.sorted { $0.kind < $1.kind }
@@ -3728,7 +2721,7 @@ where SectionID: Hashable & Sendable {
             }
             return ListSectionLayoutSignature(
                 sectionID: AnyListID(section.id),
-                source: section.layoutSource,
+                source: section.layout,
                 hasVisibleItemsInvalidationHandler: section.visibleItemsInvalidationHandler != nil,
                 supplementarySignatures: content.map { supplementary in
                     ListSupplementaryLayoutSignature(
@@ -3750,16 +2743,14 @@ where SectionID: Hashable & Sendable {
                 rows: section.rows.map { row in
                     ListNodeSnapshot(
                         identity: row.identity,
-                        refreshID: row.refreshID,
-                        refreshRule: .row(row.refreshRule),
+                        refreshRule: row.refreshRule,
                         role: .row
                     )
                 },
                 supplementaries: section.supplementaries.map { supplementary in
                     ListNodeSnapshot(
                         identity: supplementary.identity,
-                        refreshID: supplementary.refreshID,
-                        refreshRule: .supplementary(supplementary.refreshRule),
+                        refreshRule: supplementary.refreshRule,
                         role: .supplementary
                     )
                 }
@@ -3814,8 +2805,7 @@ where SectionID: Hashable & Sendable {
                     oldRow: oldRowSnapshot
                 ),
                 collectionView.cellForItem(at: indexPath) != nil,
-                case .row(let refreshRule) = rowSnapshot.refreshRule,
-                case .reload = refreshRule.action
+                rowSnapshot.refreshRule.action == .reload
             else { return false }
             return true
         }
@@ -3846,36 +2836,19 @@ where SectionID: Hashable & Sendable {
             else { continue }
 
             if let cell = collectionView.cellForItem(at: indexPath) {
-                guard case .row(let refreshRule) = rowSnapshot.refreshRule else { continue }
-                switch refreshRule.action {
+                switch rowSnapshot.refreshRule.action {
                 case .reload:
                     reloadIndexPaths.append(indexPath)
                     reloadedCount += 1
                 case .reconfigure(let layout):
                     let context = context(for: indexPath, identity: row.identity)
-                    if animatingContent,
-                        oldRowSnapshot.refreshID != rowSnapshot.refreshID,
-                        case .opacity(let duration) = row.contentTransition.storage,
-                        duration > 0
-                    {
-                        coordinator.enter()
-                        UIView.transition(
-                            with: cell.contentView,
-                            duration: duration,
-                            options: [.transitionCrossDissolve, .beginFromCurrentState, .allowAnimatedContent]
-                        ) {
-                            row.configureVisibleCell(cell, context)
-                        } completion: { _ in
-                            coordinator.leave()
-                        }
-                        transitionCount += 1
-                    } else if animatingContent {
+                    let content = ListRefreshView(contentView: cell.contentView, transition: row.contentTransition) {
                         row.configureVisibleCell(cell, context)
-                    } else {
-                        UIView.performWithoutAnimation {
-                            row.configureVisibleCell(cell, context)
-                        }
                     }
+                    if content.perform(
+                        animated: animatingContent, allowsTransition: oldRowSnapshot.refreshRule.id != rowSnapshot.refreshRule.id,
+                        coordinator: coordinator
+                    ) { transitionCount += 1 }
                     needsLayoutInvalidation = needsLayoutInvalidation || layout == .invalidate
                     reconfiguredCount += 1
                 }
@@ -3906,64 +2879,6 @@ where SectionID: Hashable & Sendable {
         )
     }
 
-    private func refreshVisibleSupplementariesIfNeeded(
-        applyPlan: ListApplyPlan
-    ) -> ListVisibleRefreshResult {
-        var reconfiguredCount = 0
-        var needsLayoutInvalidation = false
-        for target in visibleSupplementaryTargets() {
-            guard
-                let supplementary = supplementary(kind: target.kind, at: target.indexPath),
-                let supplementarySnapshot = applyPlan.newSupplementariesByIdentity[supplementary.identity],
-                let oldSupplementarySnapshot = applyPlan.oldSupplementariesByIdentity[
-                    supplementary.identity],
-                !applyPlan.snapshotReloadSections.contains(supplementary.identity.sectionID),
-                ListApplyPlanner.shouldRefreshVisibleSupplementary(
-                    supplementarySnapshot,
-                    oldSupplementary: oldSupplementarySnapshot
-                )
-            else { continue }
-
-            reconfiguredCount += reconfigureVisibleSupplementary(target, supplementary: supplementary)
-            if case .supplementary(let rule) = supplementarySnapshot.refreshRule,
-                rule.action == .reconfigureVisible(layout: .invalidate)
-            {
-                needsLayoutInvalidation = true
-            }
-        }
-        return ListVisibleRefreshResult(
-            reconfiguredCount: reconfiguredCount,
-            needsLayoutInvalidation: needsLayoutInvalidation
-        )
-    }
-
-    private func reconfigureVisibleSupplementaries(
-        ofKind kind: String,
-        in sectionID: SectionID?,
-        matchingIndexPaths: Set<IndexPath>?
-    ) -> Int {
-        var refreshedCount = 0
-        for target in visibleSupplementaryTargets(
-            ofKind: kind,
-            in: sectionID,
-            matchingIndexPaths: matchingIndexPaths
-        ) {
-            guard let supplementary = supplementary(kind: kind, at: target.indexPath) else { continue }
-            refreshedCount += reconfigureVisibleSupplementary(target, supplementary: supplementary)
-        }
-        return refreshedCount
-    }
-
-    private func reconfigureVisibleSupplementary(
-        _ target: VisibleSupplementaryTarget,
-        supplementary: AnySupplementary
-    ) -> Int {
-        let context = context(for: target.indexPath, identity: supplementary.identity)
-        guard let configureVisibleView = supplementary.configureVisibleView else { return 0 }
-        configureVisibleView(target.view, context)
-        return 1
-    }
-
     private func rebindVisibleSupplementaryTapHandlers() {
         for target in visibleSupplementaryTargets() {
             guard let supplementary = supplementary(kind: target.kind, at: target.indexPath) else {
@@ -3978,14 +2893,9 @@ where SectionID: Hashable & Sendable {
         }
     }
 
-    private func visibleSupplementaryTargets(
-        ofKind kind: String? = nil,
-        in sectionID: SectionID? = nil,
-        matchingIndexPaths: Set<IndexPath>? = nil
-    ) -> [VisibleSupplementaryTarget] {
+    private func visibleSupplementaryTargets() -> [VisibleSupplementaryTarget] {
         guard let collectionView else { return [] }
         let visibleRect = CGRect(origin: collectionView.contentOffset, size: collectionView.bounds.size)
-        let targetSectionID = sectionID.map(AnyListID.init)
         let attributes =
             collectionView.collectionViewLayout.layoutAttributesForElements(in: visibleRect) ?? []
 
@@ -3998,19 +2908,6 @@ where SectionID: Hashable & Sendable {
             let indexPath = attributes.indexPath
             let logicalKind = supplementaryAliases[elementKind]?.kind ?? elementKind
             let itemPath = supplementaryItemIndexPath(kind: elementKind, at: indexPath)
-            if let kind, logicalKind != kind {
-                return nil
-            }
-            if let targetSectionID, self.sectionID(at: indexPath.section) != targetSectionID {
-                return nil
-            }
-            if let matchingIndexPaths {
-                guard matchingIndexPaths.contains(itemPath),
-                    isVisibleItemSupplementary(kind: logicalKind, at: itemPath)
-                else {
-                    return nil
-                }
-            }
             guard let view = collectionView.supplementaryView(forElementKind: elementKind, at: indexPath)
             else {
                 return nil
@@ -4024,16 +2921,21 @@ where SectionID: Hashable & Sendable {
         }
     }
 
-    /// 仅对 UIKit 已返回 supplementary attributes 的地址调用。
-    private func isVisibleItemSupplementary(kind: String, at indexPath: IndexPath) -> Bool {
-        guard let section = sections[safe: indexPath.section] else { return false }
+    /// 通过已解析的业务 item 位置查找徽标所属行。边界视图即使位于 item 0 也没有所属行。
+    private func supplementaryOwnerID(kind: String, at indexPath: IndexPath) -> AnyListID? {
+        guard isItemSupplementary(kind: kind, sectionIndex: indexPath.section) else { return nil }
+        return rowIdentity(at: indexPath)?.rowID
+    }
+
+    private func isItemSupplementary(kind: String, sectionIndex: Int) -> Bool {
+        guard let section = sections[safe: sectionIndex] else { return false }
         let sectionID = AnyListID(section.id)
         if let resolvedCollectionLayout, resolvedCollectionLayout === collectionView?.collectionViewLayout,
            let activeKinds = activeSupplementaryKinds[sectionID] {
             // activeKinds 已包含此分区的全部边界。未登记但有实际 attributes 的 kind 来自自定义 group。
             return activeKinds.items.contains(kind) || (activeKinds.isCustom && !activeKinds.boundaries.contains(kind))
         }
-        return section.layoutSource.options?.items.contains { $0.kind == kind } == true
+        return section.layout.options?.items.contains { $0.kind == kind } == true
     }
 
     private func clearResolvedLayoutState() {
@@ -4053,7 +2955,7 @@ where SectionID: Hashable & Sendable {
         // 仅在解析元数据属于当前安装的布局时使用它。
         guard let resolvedCollectionLayout,
             resolvedCollectionLayout === collectionView?.collectionViewLayout else { return true }
-        var source = section.layoutSource
+        var source = section.layout
         if let environment = layoutEnvironments[AnyListID(section.id)] {
             var depth = 0
             while case .environment(let selector) = source, depth < 32 {
@@ -4069,9 +2971,7 @@ where SectionID: Hashable & Sendable {
         // UIKit 不公开分区的组结构，自定义提供者可能安装自己的条目附属视图，
         // 而未使用上下文提供的附属视图。已经显示的视图可以直接证明
         // 对应元素种类已启用，仍需参与身份替换。
-        if displayedSupplementariesByView.values.contains(where: {
-            $0.identity.sectionID == AnyListID(section.id) && $0.kind == kind
-        }) { return true }
+        if supplementaryDisplays.contains(sectionID: AnyListID(section.id), kind: kind) { return true }
         if let active = activeSupplementaryKinds[AnyListID(section.id)] {
             return active.items.contains(kind) || active.boundaries.contains(kind)
         }
@@ -4174,22 +3074,16 @@ where SectionID: Hashable & Sendable {
             $0.dragProvider != nil || $0.dropTarget != nil
         }) else { return }
         for cell in collectionView.visibleCells {
-            let identity = displayedRowsByCell[ObjectIdentifier(cell)]?.identity
+            let identity = rowDisplays.identity(for: cell)
             configureRowDragDrop(on: cell, row: identity.flatMap { rowsByIdentity[$0] })
         }
     }
 
     private func configureRowDragDrop(on cell: UICollectionViewCell, row: AnyListRow?) {
-        let key = ObjectIdentifier(cell)
-        let provider = collectionView?.dragDelegate == nil ? row?.dragProvider : nil
-        let target = collectionView?.dropDelegate == nil ? row?.dropTarget : nil
-        if rowInteractions[key]?.identity != row?.identity || (provider == nil && target == nil) {
-            rowInteractions.removeValue(forKey: key)?.configure(provider: nil, target: nil)
-        }
-        guard let row, provider != nil || target != nil else { return }
-        let interactions = rowInteractions[key] ?? CollectionRowDragDrop(cell: cell, identity: row.identity)
-        rowInteractions[key] = interactions
-        interactions.configure(provider: provider, target: target, reorderable: row.moveHandler != nil)
+        rowInteractions.configure(
+            on: cell, row: row, allowsDrag: collectionView?.dragDelegate == nil,
+            allowsDrop: collectionView?.dropDelegate == nil
+        )
     }
 
     private func configureSelectionBehavior() {
@@ -4499,7 +3393,7 @@ where SectionID: Hashable & Sendable {
             return ListScrollOutcome(animated: didScroll && animated, anchorCompensation: compensation)
         case .scrollToLast(let sectionID, let position):
             let compensation = normalizeAnchorCompensation()
-            guard let indexPath = lastItemIndexPath(inAnySectionID: sectionID) else {
+            guard let indexPath = lastRowIndexPath(inAnySectionID: sectionID) else {
                 return ListScrollOutcome(anchorCompensation: compensation)
             }
             let didScroll = performExplicitScroll(
@@ -4521,7 +3415,7 @@ where SectionID: Hashable & Sendable {
         }
     }
 
-    private func lastItemIndexPath(inAnySectionID sectionID: AnyListID?) -> IndexPath? {
+    private func lastRowIndexPath(inAnySectionID sectionID: AnyListID?) -> IndexPath? {
         let snapshot = dataSource.snapshot()
         for identity in snapshot.itemIdentifiers.reversed() {
             if let sectionID, snapshot.sectionIdentifier(containingItem: identity) != sectionID { continue }
@@ -4578,25 +3472,6 @@ where SectionID: Hashable & Sendable {
     private func sameObject(_ lhs: AnyObject?, _ rhs: AnyObject?) -> Bool {
         guard let lhs, let rhs else { return false }
         return lhs === rhs
-    }
-}
-
-/// 菜单创建时捕获的行描述及原始位置，跨 snapshot 保留同一组业务闭包。
-private struct CollectionContextMenuTarget {
-    let row: AnyListRow
-    let indexPath: IndexPath
-}
-
-/// 主线程拥有的菜单会话；弱持有配置以允许回收未展示的交互。
-@MainActor
-private final class CollectionContextMenuSession {
-    weak var configuration: UIContextMenuConfiguration?
-    let token = UUID()
-    let targets: [CollectionContextMenuTarget]
-
-    init(configuration: UIContextMenuConfiguration, targets: [CollectionContextMenuTarget]) {
-        self.configuration = configuration
-        self.targets = targets
     }
 }
 
@@ -4787,5 +3662,132 @@ where SectionID: Hashable & Sendable {
 extension Array {
     fileprivate subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
+    }
+}
+
+// MARK: - Targeted refresh
+
+extension CollectionListAdapter: ListTargetedRefreshAdapter {
+    var hasRefreshView: Bool { collectionView != nil }
+    var refreshSnapshot: ListRefreshSnapshot { dataSource.snapshot() }
+
+    func prepareFullRefresh(transaction: ListTransaction) -> ListApplySummary {
+        guard hasRefreshView else { return cancelApplyBeforeCommit(transaction: transaction, completion: nil) }
+        let summary = makeFullRefreshSummary(reduceMotionApplied: transaction.resolved(
+            reduceMotionEnabled: UIAccessibility.isReduceMotionEnabled
+        ).reduceMotionApplied)
+        lastApplySummary = summary
+        return summary
+    }
+
+    var visibleRefreshSections: IndexSet {
+        var indices = IndexSet((collectionView?.indexPathsForVisibleItems ?? []).map(\.section))
+        for target in visibleSupplementaryTargets() { indices.insert(target.indexPath.section) }
+        return indices
+    }
+
+    var visibleRefreshRows: Set<AnyListIdentity> {
+        Set((collectionView?.indexPathsForVisibleItems ?? []).compactMap { row(at: $0)?.identity })
+    }
+
+    func visibleRefreshCell(_ id: AnyListIdentity) -> ListRefreshView? {
+        guard let path = dataSource.indexPath(for: id), let row = rowsByIdentity[id],
+              let cell = collectionView?.cellForItem(at: path) else { return nil }
+        let context = context(for: path, identity: id)
+        return ListRefreshView(contentView: cell.contentView, transition: row.contentTransition) {
+            row.configureVisibleCell(cell, context)
+        }
+    }
+
+    func refreshSupplementaries(
+        scope: ListRefreshScope, itemTargets: [String: Set<AnyListID>]
+    ) -> [ListRefreshSupplementary] {
+        if scope == .visible {
+            return visibleSupplementaryTargets().compactMap { target in
+                guard let element = supplementary(kind: target.kind, at: target.indexPath) else { return nil }
+                var candidate = ListRefreshSupplementary(identity: element.identity, kind: .supplementary(element.kind))
+                if let ids = itemTargets[element.kind],
+                   let rowID = supplementaryOwnerID(kind: element.kind, at: target.indexPath), ids.contains(rowID) {
+                    candidate.matchingRowIDs.insert(rowID)
+                }
+                return candidate
+            }
+        }
+        var result: [ListRefreshSupplementary] = []
+        for (index, section) in sections.enumerated() {
+            for element in section.supplementaries {
+                var candidate = ListRefreshSupplementary(identity: element.identity, kind: .supplementary(element.kind))
+                if let ids = itemTargets[element.kind], isItemSupplementary(kind: element.kind, sectionIndex: index) {
+                    for row in section.rows where ids.contains(row.identity.rowID) {
+                        candidate.matchingRowIDs.insert(row.identity.rowID)
+                    }
+                }
+                result.append(candidate)
+            }
+        }
+        return result
+    }
+
+    func forEachVisibleSupplementary(
+        _ visit: (ListSupplementaryRefreshKey, UIView, ListRefreshView?) -> Void
+    ) {
+        for target in visibleSupplementaryTargets() {
+            guard let element = supplementary(kind: target.kind, at: target.indexPath) else { continue }
+            let key = ListSupplementaryRefreshKey(
+                identity: element.identity, rowID: supplementaryOwnerID(kind: target.kind, at: target.indexPath))
+            let context = context(for: target.indexPath, identity: element.identity)
+            let content = element.configureVisibleView.map { configure in
+                ListRefreshView(contentView: target.view, transition: element.contentTransition) {
+                    configure(target.view, context)
+                }
+            }
+            visit(key, target.view, content)
+        }
+    }
+
+    func invalidateRefreshMeasurements(_ ids: Set<AnyListIdentity>) {
+        cellMeasurements?.invalidate { ids.contains($0) }
+    }
+
+    func invalidateRefreshLayout(animated: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+        performLayoutUpdate(invalidating: true, animated: animated, completion: completion)
+    }
+
+    func commitRefreshSnapshot(
+        _ snapshot: ListRefreshSnapshot, reloading sectionIDs: Set<AnyListID>, animated: Bool,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        guard !sectionIDs.isEmpty else {
+            let box = ListMainActorCallbackBox(completion)
+            dataSource.apply(snapshot, animatingDifferences: animated) { box.schedule() }
+            return
+        }
+        let selected = captureSelectedItemIdentities()
+        let offsets = captureOrthogonalOffsets(in: sectionIDs)
+        let outlines = snapshot.sectionIdentifiers.compactMap { id -> ListOutlineSnapshotApplication? in
+            guard sectionIDs.contains(id), sections.contains(where: {
+                AnyListID($0.id) == id && $0.hasOutlineHierarchy
+            }) else { return nil }
+            return ListOutlineSnapshotApplication(
+                sectionID: id, snapshot: dataSource.snapshot(for: id), animatingDifferences: false)
+        }
+        cellMeasurements?.invalidate { sectionIDs.contains($0.sectionID) }
+        isApplyingSnapshot = true
+        let finish: @MainActor () -> Void = { [weak self] in
+            if let self {
+                self.isApplyingSnapshot = false
+                self.restoreSelection(for: selected)
+                self.synchronizeControlledSelection()
+                self.reconcileSelection()
+                self.rebindVisibleSupplementaryTapHandlers()
+                self.restoreOrthogonalOffsets(offsets)
+            }
+            completion()
+        }
+        let box = ListMainActorCallbackBox { [weak self] in
+            guard let self, !outlines.isEmpty else { return finish() }
+            self.applyOutlineSnapshots(outlines, at: 0, generation: self.applyGeneration, completion: finish)
+        }
+        dataSource.apply(snapshot, animatingDifferences: animated) { box.schedule() }
     }
 }

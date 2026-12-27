@@ -63,8 +63,12 @@ final class ListDirectionLayoutEnvironment: NSObject, NSCollectionLayoutEnvironm
 
     init(_ environment: any NSCollectionLayoutEnvironment, direction: UITraitEnvironmentLayoutDirection) {
         container = environment.container
-        traitCollection = UITraitCollection(traitsFrom: [
-            environment.traitCollection, UITraitCollection(layoutDirection: direction),
-        ])
+        if #available(iOS 17.0, *) {
+            traitCollection = environment.traitCollection.modifyingTraits { $0.layoutDirection = direction }
+        } else {
+            traitCollection = UITraitCollection(traitsFrom: [
+                environment.traitCollection, UITraitCollection(layoutDirection: direction),
+            ])
+        }
     }
 }

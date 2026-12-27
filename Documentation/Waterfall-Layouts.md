@@ -8,8 +8,7 @@ ListSection(0) {
         Row(model: item, cell: CardCell.self) { cell, item, context in
             cell.configure(item, loadsImages: !context.isMeasuring)
         }
-        .refreshID(item)
-        .refresh(when: .refreshIDChanges)
+        .refresh(id: item)
     }
 } layout: {
     WaterfallLayout(tracks: 2)
@@ -55,7 +54,7 @@ WaterfallLayout(tracks: [ListGridTrack(.adaptive(minimum: 140))])
 
 首次解析会测量当前 section 的全部条目，并生成 custom group 的确定 frame；不是仅测量屏幕可见项。测量缓存由 adapter 持有，末尾追加复用旧尺寸，重新计算排布。
 
-`refreshID` 也是尺寸内容版本。影响尺寸的内容变化应改变 `refreshID`。默认情况下，相同身份且版本不变的 Row 复用测量结果，包括未设置版本的条目。显式使用 `.everyApply` 时每次提交都会重测。需要主动重测时可调用 `reconfigureRows(forRowID:layout:transaction:)` 并传入 `layout: .invalidate`。实际轨道尺寸、内容方向、索引位置、选择状态和 trait 环境变化会重新测量。删除的数据会清理，内存警告清空测量缓存和 Cell 池。
+`refreshRule.id` 也是尺寸内容版本。影响尺寸的内容变化应改变 `refreshRule.id`。默认情况下，相同身份且版本不变的 Row 复用测量结果，包括未设置版本的条目。显式使用 `.everyApply` 时每次提交都会重测。需要主动重测时可调用 `adapter.refresh(.row(id), action: .reconfigure(layout: .invalidate))`。实际轨道尺寸、内容方向、索引位置、选择状态和 trait 环境变化会重新测量。删除的数据会清理，内存警告清空测量缓存和 Cell 池。
 
 尺寸失效不受可见刷新 scope 限制：屏幕外 Row 内容版本变化也会重新排布后续条目。没有 apply 的 Cell 内部异步尺寸变化不会自动反馈到这个预测量布局；请把变化写回状态并 apply。
 

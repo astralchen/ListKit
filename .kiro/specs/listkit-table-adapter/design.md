@@ -11,26 +11,26 @@ private lazy var adapter = TableListAdapter<Section>(tableView: tableView)
 
 adapter.apply(transaction: .disabled) {
     TableSection(.messages) {
-        TableForEach(messages, id: \.messageID) { message in
+        ForEach(messages, id: \.messageID) { message in
             TableRow(model: message, cell: MessageCell.self) { cell, message, context in
                 cell.configure(message)
             }
-            .refreshID(message.contentVersion)
+            .refresh(id: message.contentVersion)
             .onSelect { message, context in
                 router.open(message, from: context.indexPath)
             }
         }
     } layout: {
         TableLayout().rowHeight(.estimated(68)).headerHeight(.estimated(44))
-    } header: {
-        TableHeader(TitleHeaderView.self) { view, _ in
+    } supplementaries: {
+        TableHeader(view: TitleHeaderView.self) { view, _ in
             view.titleLabel.text = "消息"
         }
     }
 }
 ```
 
-命名使用 `TableRow`、`TableSection`、`TableHeader`、`TableFooter`、`TableForEach` 和 `TableListContext`，不复用 `Row`/`ListSection` 名称。这样 Quick Help 和调用点能清楚区分 table 与 collection，同时保留一致的 modifier 风格。
+命名使用 `TableRow`、`TableSection`、`TableHeader`、`TableFooter` 和 `TableListContext`，不复用 `Row`/`ListSection` 名称。这样 Quick Help 和调用点能清楚区分 table 与 collection，两端共用 `ForEach` 函数名和修饰符写法。
 
 ## Core Model
 
@@ -38,8 +38,8 @@ Table adapter 内部维护：
 
 - `sections: [TableSection<SectionID>]`
 - `rowsByIdentity: [AnyListIdentity: AnyTableRow]`
-- `headersBySection: [AnyListID: AnyTableSectionSupplementary]`
-- `footersBySection: [AnyListID: AnyTableSectionSupplementary]`
+- `headersBySection: [AnyListID: AnyTableSupplementary]`
+- `footersBySection: [AnyListID: AnyTableSupplementary]`
 - `eventHandlers: [ObjectIdentifier: @MainActor (any ListEvent, TableListContext) -> Void]`
 
 `AnyTableRow` 使用 `AnyListIdentity` 描述展示身份：
@@ -48,7 +48,7 @@ Table adapter 内部维护：
 sectionID + rowID + ObjectIdentifier(Cell.self) + variant
 ```
 
-`refreshID` 不参与 identity。它只参与 `ListRowRefreshRule` 判断，语义保持和 collection row 一致。
+`refreshRule.id` 不参与 identity。它只参与 `ListRefreshRule` 判断，语义保持和 collection row 一致。
 
 `TableListContext` 持有：
 
@@ -73,7 +73,7 @@ sectionID + rowID + ObjectIdentifier(Cell.self) + variant
 流程：
 
 1. builder 生成 `[TableSection<SectionID>]`。
-2. 运行 table diagnostics，检查重复 section、row、header、footer identity。
+2. 运行 table diagnostics，检查重复 section、row、header、footer identity 和重复的附属视图角色。
 3. 重建 lookup table，并自动注册 cell/header/footer。
 4. 生成 `NSDiffableDataSourceSnapshot<AnyListID, AnyListIdentity>`。
 5. 按 Row/Supplementary refresh rule 计算 snapshot、visible 和 Section reload 动作。
@@ -94,11 +94,10 @@ Adapter 接管：
 
 - `sectionIdentifier(at:)`
 - `rowCount(in:)`
-- `itemCount(in:)` 作为命名兼容 helper
+- `rowCount(at:)`
 - `indexPaths(forRowID:in:)`
 - `scrollToLastRow(in:at:animated:)`
-- `reconfigureRows(forRowID:in:scope:layout:)`
-- `reloadRows(forRowID:in:scope:)`
+- `refresh(_:in:scope:action:transaction:transition:)`
 - `onEvent(...)`
 
 转发对象：
@@ -110,7 +109,7 @@ adapter 消费 row DSL 已声明的 selection、display、context menu、editing
 
 ## Table DSL
 
-`TableSection` 负责 rows、header、footer、selection mode 和 section-level metadata，并通过 `TableLayout` 声明分区行高及页眉、页脚高度。它不承载 collection layout、supplementary layout 或 background decoration。
+`TableSection` 通过 `supplementaries` 组合 `TableHeader` 和 `TableFooter`，并通过 `TableLayout` 声明分区行高及页眉、页脚高度。它不承载 collection layout、supplementary layout 或 background decoration。
 
 ```swift
 TableSection(.main) {
@@ -122,27 +121,26 @@ TableSection(.main) {
         .rowHeight(.estimated(68))
         .headerHeight(.fixed(48))
         .footerHeight(.estimated(52))
-} header: {
-    TableHeader(UserHeaderView.self) { view, _ in
+} supplementaries: {
+    TableHeader(view: UserHeaderView.self) { view, _ in
         view.configure(title)
     }
-} footer: {
-    TableFooter(LoadingFooterView.self) { view, _ in
+    TableFooter(view: LoadingFooterView.self) { view, _ in
         view.isLoading = isLoading
     }
 }
 ```
 
-`TableLayout.rowHeight` 接受统一的 `TableHeight`，也接受从 `AnyListID` 返回 `TableHeight` 的闭包。adapter 在 `apply` 或 `reloadAll` 的提交阶段内按行求值，用展示身份保存结果；闭包中重入的 `apply` 进入更新队列。高度代理读取这份快照，下一次提交时比较已有行的结果来决定是否重新测量。
+`TableLayout.rowHeight` 接受统一的 `TableHeight`，也接受从 `AnyListID` 返回 `TableHeight` 的闭包。adapter 在 `apply` 或 `refresh(.all)` 的提交阶段内按行求值，用展示身份保存结果；闭包中重入的 `apply` 进入更新队列。高度代理读取这份快照，下一次提交时比较已有行的结果来决定是否重新测量。
 
 `TableRow.height(_:)` 和 `estimatedHeight(_:)` 已移除；统一行高通过 `TableLayout.rowHeight(...)` 声明，单行差异通过按 ID 返回高度规则的闭包配置。
 
 `TableRow` 支持：
 
-- explicit id、key path id、closure id、`Identifiable` model、`TableForEach` identity inheritance
+- explicit id、key path id、closure id、`Identifiable` model、`ForEach` identity inheritance
 - `variant(_:)`
-- `refreshID(_:)`
-- `refresh(_:)` / `refresh(when:scope:action:)`
+- `refresh(id:when:scope:action:)`
+- `refresh(_:)` / `refresh(when:scope:action:)` / `refresh(scope:action:)` / `refresh(action:)`
 - `selected(_:)`
 - `onSelect` / `onDeselect` / `onSelectionChange`
 - `onAppear` / `onDisappear`
@@ -153,9 +151,9 @@ TableSection(.main) {
 - `canMove(_:)` / `onMove(...)`
 - `leadingSwipeActions(_:)` / `trailingSwipeActions(_:)`
 
-`TableHeader` 和 `TableFooter` 使用 `UITableViewHeaderFooterView`，支持 `refreshID`、`refresh(_:)`、`onAppear` 和 `onDisappear`。高度统一通过分区 `TableLayout` 的 `.headerHeight(...)` 和 `.footerHeight(...)` 配置，不再在内容声明上调用 `.height(...)`。`.estimated(52)` 表示由 UIKit 测量实际高度，并使用 52 点作为估算高度。
+`TableHeader` 和 `TableFooter` 使用 `UITableViewHeaderFooterView`，支持 `variant`、`refresh`、`contentTransition`、`onTapGesture`、`onAppear` 和 `onDisappear`。点击回调接收 `TableListContext`，不改变 Row 的选择状态。高度统一通过分区 `TableLayout` 的 `.headerHeight(...)` 和 `.footerHeight(...)` 配置，不再在内容声明上调用 `.height(...)`。`.estimated(52)` 表示由 UIKit 测量实际高度，并使用 52 点作为估算高度。
 
-页眉和页脚默认按分区、角色和视图类型确定身份，示例中的固定占位 ID 可以省略。需要通过业务 ID 控制替换时，使用 `elementID:`，例如 `TableHeader(UserHeaderView.self, elementID: user.userID)`；同一元素的内容变化使用 `.refreshID(...)`。旧版的 `id:` 参数不再适用于页眉和页脚，`TableRow` 和 `TableForEach` 的 `id:` 用法仍然有效。
+页眉和页脚默认按分区、角色和视图类型确定身份，示例中的固定占位 ID 可以省略。需要通过业务 ID 控制替换时，将 ID 放在首位，例如 `TableHeader(user.userID, view: UserHeaderView.self)`。带模型的声明也支持 Identifiable、键路径和闭包。相同元素的内容变化使用 `.refresh(id: ...)`。
 
 ## Reusable Namespace
 
@@ -193,7 +191,7 @@ Table diagnostics 复用 `ListDiagnosticsIssueKind` 中现有重复类型。head
 
 - diffable apply 生成 section/row snapshot
 - duplicate section/row/header/footer diagnostics
-- refreshID + refresh rule 动作统计
+- `refreshRule.id` + refresh rule 动作统计
 - visible reconfigure 和 visible reload
 - selection/display/prefetch handler
 - fixed/automatic/estimated row/header/footer height

@@ -50,6 +50,15 @@ public final class CollectionSectionIndexView: UIControl {
         indicator.isAccessibilityElement = false
         indicator.isHidden = true
         addSubview(indicator)
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([
+                UITraitLayoutDirection.self, UITraitPreferredContentSizeCategory.self,
+                UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitDisplayScale.self,
+            ]) { (view: CollectionSectionIndexView, _) in
+                view.setNeedsDisplay()
+                view.setNeedsLayout()
+            }
+        }
         isHidden = true
     }
 
@@ -194,9 +203,11 @@ public final class CollectionSectionIndexView: UIControl {
     }
     /// 强调色变化后请求重绘索引标题。
     public override func tintColorDidChange() { super.tintColorDidChange(); setNeedsDisplay() }
-    /// 界面特征变化后请求重绘并重新布局索引控件。
+    /// iOS 15 和 16 上通过 UIKit 的特征变化回调更新索引。
+    @available(iOS, introduced: 15.0, deprecated: 17.0)
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard #unavailable(iOS 17.0) else { return }
         setNeedsDisplay()
         setNeedsLayout()
     }

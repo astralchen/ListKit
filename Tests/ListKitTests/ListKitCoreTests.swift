@@ -84,10 +84,10 @@ final class ListKitCoreTests: XCTestCase {
         let secondID = UUID()
         var firstState: ListApplyCompletionState?
         var secondState: ListApplyCompletionState?
-        var executedSubscribers: [ListRowRefreshSubscriber] = []
+        var executedSubscribers: [ListRefreshSubscriber] = []
         let execute:
         (
-            [ListRowRefreshSubscriber],
+            [ListRefreshSubscriber],
             AnyListID?,
             ListRefreshScope,
             ListTransaction
@@ -96,15 +96,15 @@ final class ListKitCoreTests: XCTestCase {
             subscribers.forEach { subscriber in
                 subscriber.completion?(
                     ListRefreshSummary(
-                        requestedTargetCount: subscriber.rowIDs.count,
-                        matchedTargetCount: subscriber.rowIDs.count,
+                        requestedTargetCount: subscriber.targets.count,
+                        matchedTargetCount: subscriber.targets.count,
                         animation: ListAnimationSummary(completionState: .completed)
                     ))
             }
         }
         scheduler.enqueue(
             ListPendingMutationRequest(
-                rowIDs: [AnyListID("first")],
+                targets: [.row("first")],
                 sectionID: nil,
                 scope: .visible,
                 action: .reconfigure(layout: .none),
@@ -115,7 +115,7 @@ final class ListKitCoreTests: XCTestCase {
             ))
         scheduler.enqueue(
             ListPendingMutationRequest(
-                rowIDs: [AnyListID("second")],
+                targets: [.row("second")],
                 sectionID: nil,
                 scope: .visible,
                 action: .reload,
@@ -135,17 +135,17 @@ final class ListKitCoreTests: XCTestCase {
     func testFireAndForgetSubscriberKeepsMergedRequestExecutable() {
         let scheduler = ListMutationScheduler()
         let cancellableID = UUID()
-        var executedSubscribers: [ListRowRefreshSubscriber] = []
+        var executedSubscribers: [ListRefreshSubscriber] = []
         let execute:
         (
-            [ListRowRefreshSubscriber],
+            [ListRefreshSubscriber],
             AnyListID?,
             ListRefreshScope,
             ListTransaction
         ) -> Void = { subscribers, _, _, _ in executedSubscribers = subscribers }
         scheduler.enqueue(
             ListPendingMutationRequest(
-                rowIDs: [AnyListID("fire-and-forget")],
+                targets: [.row("fire-and-forget")],
                 sectionID: nil,
                 scope: .visible,
                 action: .reconfigure(layout: .none),
@@ -155,7 +155,7 @@ final class ListKitCoreTests: XCTestCase {
             ))
         scheduler.enqueue(
             ListPendingMutationRequest(
-                rowIDs: [AnyListID("cancelled")],
+                targets: [.row("cancelled")],
                 sectionID: nil,
                 scope: .visible,
                 action: .reload,
@@ -169,18 +169,18 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertTrue(scheduler.startNext(hasUncommittedUpdates: false))
         XCTAssertEqual(executedSubscribers.count, 1)
         XCTAssertNil(executedSubscribers[0].id)
-        XCTAssertEqual(executedSubscribers[0].rowIDs, [AnyListID("fire-and-forget")])
+        XCTAssertEqual(executedSubscribers[0].targets, [.row("fire-and-forget")])
     }
 
     func testMutationCoordinatorMergesCompatibleRowsAndUpgradesAction() {
         var executionCount = 0
-        var executedSubscribers: [ListRowRefreshSubscriber] = []
+        var executedSubscribers: [ListRefreshSubscriber] = []
         var firstCompletion: ListRefreshSummary?
         var secondCompletion: ListRefreshSummary?
 
         let execute:
         (
-            [ListRowRefreshSubscriber],
+            [ListRefreshSubscriber],
             AnyListID?,
             ListRefreshScope,
             ListTransaction
@@ -190,11 +190,11 @@ final class ListKitCoreTests: XCTestCase {
             subscribers.forEach { subscriber in
                 subscriber.completion?(
                     ListRefreshSummary(
-                        requestedTargetCount: subscriber.rowIDs.count,
-                        matchedTargetCount: subscriber.rowIDs.count,
+                        requestedTargetCount: subscriber.targets.count,
+                        matchedTargetCount: subscriber.targets.count,
                         refreshMetrics: ListRefreshMetrics(
                             reloadedRowCount: subscriber.action == .reload
-                            ? subscriber.rowIDs.count
+                            ? subscriber.targets.count
                             : 0
                         ),
                         animation: ListAnimationSummary(completionState: .completed)
@@ -202,7 +202,7 @@ final class ListKitCoreTests: XCTestCase {
             }
         }
         let first = ListPendingMutationRequest(
-            rowIDs: [AnyListID("first")],
+            targets: [.row("first")],
             sectionID: AnyListID(0),
             scope: .allMatching,
             action: .reconfigure(layout: .none),
@@ -211,7 +211,7 @@ final class ListKitCoreTests: XCTestCase {
             execute: execute
         )
         let second = ListPendingMutationRequest(
-            rowIDs: [AnyListID("second")],
+            targets: [.row("second")],
             sectionID: AnyListID(0),
             scope: .allMatching,
             action: .reload,
@@ -220,15 +220,15 @@ final class ListKitCoreTests: XCTestCase {
             execute: execute
         )
 
-        XCTAssertTrue(first.mergeCompatibleRowRefresh(second))
+        XCTAssertTrue(first.mergeCompatibleRefresh(second))
         first.start()
 
         XCTAssertEqual(executionCount, 1)
         XCTAssertEqual(
-            executedSubscribers.map(\.rowIDs),
+            executedSubscribers.map(\.targets),
             [
-                [AnyListID("first")],
-                [AnyListID("second")],
+                [.row("first")],
+                [.row("second")],
             ])
         XCTAssertEqual(
             executedSubscribers.map(\.action),
@@ -249,7 +249,7 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertFalse(serial.isSuperseded)
         coordinator.finish(serial)
 
-        let targeted = coordinator.begin(kind: .rowRefresh, updatePolicy: .coalesceLatest)
+        let targeted = coordinator.begin(kind: .targetedRefresh, updatePolicy: .coalesceLatest)
         coordinator.supersedeActiveApply()
         XCTAssertFalse(targeted.isSuperseded)
         coordinator.finish(targeted)
@@ -278,20 +278,20 @@ final class ListKitCoreTests: XCTestCase {
 
     func testMutationCoordinatorMergesCompatibleSectionReloads() {
         var executionCount = 0
-        var executedSubscribers: [ListSectionReloadSubscriber] = []
+        var executedSubscribers: [ListRefreshSubscriber] = []
         var firstCompletion: ListRefreshSummary?
         var secondCompletion: ListRefreshSummary?
-        let execute: ([ListSectionReloadSubscriber], ListTransaction) -> Void = {
-            subscribers, _ in
+        let execute: ([ListRefreshSubscriber], AnyListID?, ListRefreshScope, ListTransaction) -> Void = {
+            subscribers, _, _, _ in
             executionCount += 1
             executedSubscribers = subscribers
             subscribers.forEach { subscriber in
                 subscriber.completion?(
                     ListRefreshSummary(
-                        requestedTargetCount: subscriber.sectionIDs.count,
-                        matchedTargetCount: subscriber.sectionIDs.count,
+                        requestedTargetCount: subscriber.targets.count,
+                        matchedTargetCount: subscriber.targets.count,
                         refreshMetrics: ListRefreshMetrics(
-                            reloadedSectionCount: subscriber.sectionIDs.count
+                            reloadedSectionCount: subscriber.targets.count
                         ),
                         animation: ListAnimationSummary(
                             completionState: .completed,
@@ -301,27 +301,27 @@ final class ListKitCoreTests: XCTestCase {
             }
         }
         let first = ListPendingMutationRequest(
-            sectionIDs: [AnyListID(0)],
-            transaction: .automatic,
+            targets: [.section(0)],
+            sectionID: nil, scope: .allMatching, action: .reload, transaction: .automatic,
             completion: { firstCompletion = $0 },
             execute: execute
         )
         let second = ListPendingMutationRequest(
-            sectionIDs: [AnyListID(1), AnyListID(1)],
-            transaction: .automatic,
+            targets: [.section(1), .section(1)],
+            sectionID: nil, scope: .allMatching, action: .reload, transaction: .automatic,
             completion: { secondCompletion = $0 },
             execute: execute
         )
 
-        XCTAssertTrue(first.mergeCompatibleSectionReload(second))
+        XCTAssertTrue(first.mergeCompatibleRefresh(second))
         first.start()
 
         XCTAssertEqual(executionCount, 1)
         XCTAssertEqual(
-            executedSubscribers.map(\.sectionIDs),
+            executedSubscribers.map(\.targets),
             [
-                [AnyListID(0)],
-                [AnyListID(1)],
+                [.section(0)],
+                [.section(1)],
             ])
         XCTAssertEqual(firstCompletion?.requestedTargetCount, 1)
         XCTAssertEqual(secondCompletion?.requestedTargetCount, 1)
@@ -385,7 +385,7 @@ final class ListKitCoreTests: XCTestCase {
         let host = UIViewController()
         host.view.frame = collectionView.bounds
         host.view.addSubview(collectionView)
-        let window = UIWindow(frame: collectionView.bounds)
+        let window = makeTestWindow(frame: collectionView.bounds)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -397,8 +397,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row("row", model: "A", cell: NormalUserCell.self) { cell, value, _ in
                     cell.name = value
                 }
-                .refreshID(1)
-                .refresh(when: .automatic)
+                .refresh(id: 1, when: .automatic)
             }
             ListSection(1) {
                 Row("side", model: "Side", cell: NormalUserCell.self) { _, _, _ in }
@@ -425,8 +424,7 @@ final class ListKitCoreTests: XCTestCase {
                             transitionStarted.fulfill()
                         }
                     }
-                    .refreshID(2)
-                    .refresh(when: .automatic, scope: .visible)
+                    .refresh(id: 2, when: .automatic, scope: .visible)
                     // Keep the first mutation active long enough for this test to enqueue
                     // the coalescing apply even when the full scheme is under UI-test load.
                     .contentTransition(.opacity(duration: 2))
@@ -440,8 +438,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row("row", model: "C", cell: NormalUserCell.self) { cell, value, _ in
                     cell.name = value
                 }
-                .refreshID(3)
-                .refresh(when: .automatic)
+                .refresh(id: 3, when: .automatic)
             }
             ListSection(1) {
                 Row("side", model: "Side", cell: NormalUserCell.self) { _, _, _ in }
@@ -473,7 +470,7 @@ final class ListKitCoreTests: XCTestCase {
         let host = UIViewController()
         host.view.frame = collectionView.bounds
         host.view.addSubview(collectionView)
-        let window = UIWindow(frame: collectionView.bounds)
+        let window = makeTestWindow(frame: collectionView.bounds)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -485,8 +482,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row("row", model: "A", cell: NormalUserCell.self) { cell, value, _ in
                     cell.name = value
                 }
-                .refreshID(1)
-                .refresh(when: .automatic)
+                .refresh(id: 1, when: .automatic)
             }
             ListSection(1) {
                 Row("side", model: "Side", cell: NormalUserCell.self) { _, _, _ in }
@@ -514,8 +510,7 @@ final class ListKitCoreTests: XCTestCase {
                             transitionStarted.fulfill()
                         }
                     }
-                    .refreshID(2)
-                    .refresh(when: .automatic, scope: .visible)
+                    .refresh(id: 2, when: .automatic, scope: .visible)
                     .contentTransition(.opacity(duration: 0.35))
                 }
             }
@@ -530,8 +525,7 @@ final class ListKitCoreTests: XCTestCase {
                     Row("row", model: "C", cell: NormalUserCell.self) { cell, value, _ in
                         cell.name = value
                     }
-                    .refreshID(3)
-                    .refresh(when: .automatic)
+                    .refresh(id: 3, when: .automatic)
                 }
                 ListSection(1) {
                     Row("side", model: "Side", cell: NormalUserCell.self) { _, _, _ in }
@@ -550,7 +544,7 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertEqual(adapter.sectionIdentifier(at: 1), 1)
     }
 
-    func testVisibleOnlyRefreshesCollectionRowWhenRefreshIDChanges() async throws {
+    func testVisibleOnlyRefreshesCollectionRowWhenContentVersionChanges() async throws {
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 320, height: 60)
         let collectionView = UICollectionView(
@@ -561,7 +555,7 @@ final class ListKitCoreTests: XCTestCase {
         let host = UIViewController()
         host.view.frame = collectionView.bounds
         host.view.addSubview(collectionView)
-        let window = UIWindow(frame: collectionView.bounds)
+        let window = makeTestWindow(frame: collectionView.bounds)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -573,8 +567,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row("row", model: "A", cell: NormalUserCell.self) { cell, value, _ in
                     cell.name = value
                 }
-                .refreshID(1)
-                .refresh(when: .refreshIDChanges, scope: .visible)
+                .refresh(id: 1, when: .idChanges, scope: .visible)
             }
         }
         collectionView.layoutIfNeeded()
@@ -589,18 +582,17 @@ final class ListKitCoreTests: XCTestCase {
                 Row("row", model: "B", cell: NormalUserCell.self) { cell, value, _ in
                     cell.name = value
                 }
-                .refreshID(2)
-                .refresh(when: .refreshIDChanges, scope: .visible)
+                .refresh(id: 2, when: .idChanges, scope: .visible)
             }
         }
 
-        XCTAssertEqual(result.rowRefreshIDChangedCount, 1)
+        XCTAssertEqual(result.rowIDChangedCount, 1)
         XCTAssertEqual(result.refreshMetrics.snapshotReconfiguredRowCount, 0)
         XCTAssertEqual(result.refreshMetrics.visibleReconfiguredRowCount, 1)
         XCTAssertEqual(cell.name, "B")
     }
 
-    func testCollectionReloadAllRefreshesStableNeverRowAndHeaderAndInvalidatesLayout() async throws {
+    func testCollectionFullRefreshRefreshesStableNeverRowAndHeaderAndInvalidatesLayout() async throws {
         let collectionView = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 320, height: 240),
             collectionViewLayout: UICollectionViewFlowLayout()
@@ -609,7 +601,7 @@ final class ListKitCoreTests: XCTestCase {
         let host = UIViewController()
         host.view.frame = collectionView.bounds
         host.view.addSubview(collectionView)
-        let window = UIWindow(frame: collectionView.bounds)
+        let window = makeTestWindow(frame: collectionView.bounds)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -623,8 +615,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row("row", model: "stable", cell: NormalUserCell.self) { cell, _, _ in
                     cell.name = rowText
                 }
-                .refreshID(1)
-                .refresh(when: .never)
+                .refresh(id: 1, when: .never)
             } layout: {
                 GridLayout(tracks: 1).itemMainAxisSize(.estimated(44)).trackSpacing(0).lineSpacing(0)
                     .boundarySupplementaries {
@@ -636,13 +627,10 @@ final class ListKitCoreTests: XCTestCase {
 
             } supplementaries: {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "header") { view, _ in
+                    "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { view, _ in
                         view.title = headerText
                     }
-                    .refreshID(1)
-                    .refresh(when: .never)
+                    .refresh(id: 1, when: .never)
             }
         }
         collectionView.collectionViewLayout = adapter.makeCompositionalLayout()
@@ -650,7 +638,7 @@ final class ListKitCoreTests: XCTestCase {
         collectionView.layoutIfNeeded()
 
         let indexPath = IndexPath(item: 0, section: 0)
-        let stableIdentity = try XCTUnwrap(adapter.itemIdentity(at: indexPath))
+        let stableIdentity = try XCTUnwrap(adapter.rowIdentity(at: indexPath))
         XCTAssertEqual(
             (collectionView.cellForItem(at: indexPath) as? NormalUserCell)?.name,
             "English"
@@ -666,9 +654,9 @@ final class ListKitCoreTests: XCTestCase {
         headerText = "Users"
         let baselineLayoutGeneration = adapter.layoutInvalidationGeneration
         let reloadCompleted = expectation(description: "collection reload all")
-        var completedSummary: ListApplySummary?
-        let submittedResult = adapter.reloadAll(
-            transaction: .disabled,
+        var completedSummary: ListRefreshSummary?
+        let submittedResult = adapter.refresh(
+            .all, transaction: .disabled,
             transition: .identity
         ) { summary in
             completedSummary = summary
@@ -681,13 +669,15 @@ final class ListKitCoreTests: XCTestCase {
 
         XCTAssertEqual(completedSummary?.animation.completionState, .completed)
         XCTAssertEqual(completedSummary?.animation.layoutInvalidated, true)
-        XCTAssertEqual(completedSummary?.rowRefreshIDChangedCount, 0)
-        XCTAssertEqual(completedSummary?.supplementaryRefreshIDChangedCount, 0)
+        XCTAssertEqual(completedSummary?.requestedTargetCount, 1)
+        XCTAssertEqual(completedSummary?.matchedTargetCount, 1)
+        XCTAssertEqual(adapter.lastApplySummary.rowIDChangedCount, 0)
+        XCTAssertEqual(adapter.lastApplySummary.supplementaryIDChangedCount, 0)
         XCTAssertEqual(completedSummary?.refreshMetrics.snapshotReconfiguredRowCount, 0)
         XCTAssertEqual(completedSummary?.refreshMetrics.visibleReconfiguredRowCount, 1)
         XCTAssertEqual(completedSummary?.refreshMetrics.visibleReconfiguredSupplementaryCount, 1)
         XCTAssertEqual(adapter.layoutInvalidationGeneration, baselineLayoutGeneration + 1)
-        XCTAssertEqual(adapter.itemIdentity(at: indexPath), stableIdentity)
+        XCTAssertEqual(adapter.rowIdentity(at: indexPath), stableIdentity)
         XCTAssertEqual(
             (collectionView.cellForItem(at: indexPath) as? NormalUserCell)?.name,
             "Arabic"
@@ -709,7 +699,7 @@ final class ListKitCoreTests: XCTestCase {
         let host = UIViewController()
         host.view.frame = collectionView.bounds
         host.view.addSubview(collectionView)
-        let window = UIWindow(frame: collectionView.bounds)
+        let window = makeTestWindow(frame: collectionView.bounds)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -723,8 +713,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row("row", model: "stable", cell: NormalUserCell.self) { cell, _, _ in
                     cell.name = rowText
                 }
-                .refreshID(1)
-                .refresh(when: .never)
+                .refresh(id: 1, when: .never)
             } layout: {
                 GridLayout(tracks: 1).itemMainAxisSize(.estimated(44)).trackSpacing(0).lineSpacing(0)
                     .boundarySupplementaries {
@@ -736,13 +725,10 @@ final class ListKitCoreTests: XCTestCase {
 
             } supplementaries: {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "header") { view, _ in
+                    "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { view, _ in
                         view.title = headerText
                     }
-                    .refreshID(1)
-                    .refresh(when: .never)
+                    .refresh(id: 1, when: .never)
             }
         }
         collectionView.collectionViewLayout = adapter.makeCompositionalLayout()
@@ -750,7 +736,7 @@ final class ListKitCoreTests: XCTestCase {
         collectionView.layoutIfNeeded()
 
         let indexPath = IndexPath(item: 0, section: 0)
-        let stableIdentity = try XCTUnwrap(adapter.itemIdentity(at: indexPath))
+        let stableIdentity = try XCTUnwrap(adapter.rowIdentity(at: indexPath))
         let initialCell = try XCTUnwrap(
             collectionView.cellForItem(at: indexPath) as? NormalUserCell
         )
@@ -759,8 +745,8 @@ final class ListKitCoreTests: XCTestCase {
 
         rowText = "Reconfigured row"
         let reconfigureCompleted = expectation(description: "targeted row reconfigure")
-        let reconfigureSubmission = adapter.reconfigureRows(
-            forRowIDs: ["row", "row", "missing"],
+        let reconfigureSubmission = adapter.refresh(
+            [.row("row"), .row("row"), .row("missing")],
             in: 0,
             transaction: .disabled
         ) { summary in
@@ -780,14 +766,14 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertTrue(reconfiguredCell === initialCell)
         XCTAssertEqual(reconfiguredCell.prepareForReuseCount, baselinePrepareForReuseCount)
         XCTAssertEqual(reconfiguredCell.name, "Reconfigured row")
-        XCTAssertEqual(adapter.itemIdentity(at: indexPath), stableIdentity)
+        XCTAssertEqual(adapter.rowIdentity(at: indexPath), stableIdentity)
         XCTAssertEqual(adapter.layoutInvalidationGeneration, baselineLayoutGeneration)
 
         let layoutRefreshCompleted = expectation(description: "targeted row layout invalidation")
-        _ = adapter.reconfigureRows(
-            forRowID: "row",
+        _ = adapter.refresh(
+            .row("row"),
             in: 0,
-            layout: .invalidate,
+            action: .reconfigure(layout: .invalidate),
             transaction: .disabled
         ) { summary in
             XCTAssertTrue(summary.animation.layoutInvalidated)
@@ -800,9 +786,10 @@ final class ListKitCoreTests: XCTestCase {
 
         rowText = "Reloaded row"
         let reloadRowCompleted = expectation(description: "targeted row reload")
-        let reloadSubmission = adapter.reloadRows(
-            forRowID: "row",
+        let reloadSubmission = adapter.refresh(
+            .row("row"),
             in: 0,
+            action: .reload,
             transaction: .disabled
         ) { summary in
             XCTAssertEqual(summary.refreshMetrics.reloadedRowCount, 1)
@@ -817,13 +804,13 @@ final class ListKitCoreTests: XCTestCase {
             (collectionView.cellForItem(at: indexPath) as? NormalUserCell)?.name,
             "Reloaded row"
         )
-        XCTAssertEqual(adapter.itemIdentity(at: indexPath), stableIdentity)
+        XCTAssertEqual(adapter.rowIdentity(at: indexPath), stableIdentity)
 
         rowText = "Section row"
         headerText = "Section header"
         let reloadSectionCompleted = expectation(description: "targeted section reload")
-        let sectionReloadSubmission = adapter.reloadSections(
-            [0, 0, 99],
+        let sectionReloadSubmission = adapter.refresh(
+            [.section(0), .section(0), .section(99)],
             transaction: .disabled
         ) { summary in
             XCTAssertEqual(summary.matchedTargetCount, 1)
@@ -846,10 +833,10 @@ final class ListKitCoreTests: XCTestCase {
             ).compactMap { $0 as? HeaderView }.first?.title,
             "Section header"
         )
-        XCTAssertEqual(adapter.itemIdentity(at: indexPath), stableIdentity)
+        XCTAssertEqual(adapter.rowIdentity(at: indexPath), stableIdentity)
     }
 
-    func testCollectionAsyncReloadAllPreservesRuntimeExpandedOutlineState() async throws {
+    func testCollectionAsyncFullRefreshPreservesRuntimeExpandedOutlineState() async throws {
         let collectionView = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 320, height: 240),
             collectionViewLayout: UICollectionViewFlowLayout()
@@ -858,7 +845,7 @@ final class ListKitCoreTests: XCTestCase {
         let host = UIViewController()
         host.view.frame = collectionView.bounds
         host.view.addSubview(collectionView)
-        let window = UIWindow(frame: collectionView.bounds)
+        let window = makeTestWindow(frame: collectionView.bounds)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -894,18 +881,18 @@ final class ListKitCoreTests: XCTestCase {
         collectionView.layoutIfNeeded()
 
         let childIndexPath = IndexPath(item: 1, section: 0)
-        let childIdentity = try XCTUnwrap(adapter.itemIdentity(at: childIndexPath))
+        let childIdentity = try XCTUnwrap(adapter.rowIdentity(at: childIndexPath))
         XCTAssertNotNil(collectionView.cellForItem(at: childIndexPath))
 
-        let result = await adapter.reloadAll(
-            transaction: .disabled,
+        let result = await adapter.refresh(
+            .all, transaction: .disabled,
             transition: .identity
         )
         collectionView.layoutIfNeeded()
 
         XCTAssertEqual(result.animation.completionState, .completed)
         XCTAssertTrue(result.animation.layoutInvalidated)
-        XCTAssertEqual(adapter.itemIdentity(at: childIndexPath), childIdentity)
+        XCTAssertEqual(adapter.rowIdentity(at: childIndexPath), childIdentity)
         XCTAssertNotNil(collectionView.cellForItem(at: childIndexPath))
     }
 
@@ -921,24 +908,21 @@ final class ListKitCoreTests: XCTestCase {
         ) {
             ListSection(10) {
                 Row("kept", model: "Kept", cell: NormalUserCell.self) { _, _, _ in }
-                    .refreshID(1)
-                    .refresh(when: .refreshIDChanges)
+                    .refresh(id: 1, when: .idChanges)
             }
             ListSection(20) {
                 Row("removed", model: "Removed", cell: NormalUserCell.self) { _, _, _ in }
-                    .refreshID(1)
-                    .refresh(when: .refreshIDChanges)
+                    .refresh(id: 1, when: .idChanges)
             }
         }
         let removedIdentity = try XCTUnwrap(
-            adapter.itemIdentity(at: IndexPath(item: 0, section: 1))
+            adapter.rowIdentity(at: IndexPath(item: 0, section: 1))
         )
 
         let deletionResult = await adapter.apply(transaction: .disabled) {
             ListSection(10) {
                 Row("kept", model: "Kept", cell: NormalUserCell.self) { _, _, _ in }
-                    .refreshID(1)
-                    .refresh(when: .refreshIDChanges)
+                    .refresh(id: 1, when: .idChanges)
             }
         }
 
@@ -947,25 +931,23 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertEqual(deletionResult.keptSectionCount, 1)
         XCTAssertEqual(deletionResult.deletedRowCount, 1)
         XCTAssertEqual(deletionResult.keptRowCount, 1)
-        XCTAssertEqual(deletionResult.rowRefreshIDChangedCount, 0)
+        XCTAssertEqual(deletionResult.rowIDChangedCount, 0)
         XCTAssertEqual(collectionView.numberOfSections, 1)
         XCTAssertEqual(adapter.sectionIdentifier(at: 0), 10)
         XCTAssertNil(adapter.sectionIdentifier(at: 1))
         XCTAssertNil(adapter.sectionIndex(for: 20))
-        XCTAssertEqual(adapter.itemCount(in: 20), 0)
+        XCTAssertEqual(adapter.rowCount(in: 20), 0)
         XCTAssertTrue(adapter.indexPaths(forRowID: "removed", in: 20).isEmpty)
         XCTAssertFalse(adapter.contains(removedIdentity))
 
         let reinsertionResult = await adapter.apply(transaction: .disabled) {
             ListSection(10) {
                 Row("kept", model: "Kept", cell: NormalUserCell.self) { _, _, _ in }
-                    .refreshID(1)
-                    .refresh(when: .refreshIDChanges)
+                    .refresh(id: 1, when: .idChanges)
             }
             ListSection(20) {
                 Row("removed", model: "Reinserted", cell: NormalUserCell.self) { _, _, _ in }
-                    .refreshID(2)
-                    .refresh(when: .refreshIDChanges)
+                    .refresh(id: 2, when: .idChanges)
             }
         }
 
@@ -973,7 +955,7 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertEqual(reinsertionResult.insertedSectionCount, 1)
         XCTAssertEqual(reinsertionResult.keptSectionCount, 1)
         XCTAssertEqual(reinsertionResult.insertedRowCount, 1)
-        XCTAssertEqual(reinsertionResult.rowRefreshIDChangedCount, 0)
+        XCTAssertEqual(reinsertionResult.rowIDChangedCount, 0)
         XCTAssertEqual(collectionView.numberOfSections, 2)
         XCTAssertEqual(adapter.sectionIndex(for: 20), 1)
         XCTAssertEqual(
@@ -1090,7 +1072,7 @@ final class ListKitCoreTests: XCTestCase {
         let host = UIViewController()
         host.view.frame = collectionView.bounds
         host.view.addSubview(collectionView)
-        let window = UIWindow(frame: collectionView.bounds)
+        let window = makeTestWindow(frame: collectionView.bounds)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -1111,7 +1093,7 @@ final class ListKitCoreTests: XCTestCase {
         collectionView.layoutIfNeeded()
         collectionView.selectItem(
             at: IndexPath(item: 0, section: 1), animated: false, scrollPosition: [])
-        let selectedIdentity = try XCTUnwrap(adapter.itemIdentity(at: IndexPath(item: 0, section: 1)))
+        let selectedIdentity = try XCTUnwrap(adapter.rowIdentity(at: IndexPath(item: 0, section: 1)))
 
         _ = await adapter.apply(transaction: .disabled) {
             ListSection(1) {
@@ -1123,7 +1105,7 @@ final class ListKitCoreTests: XCTestCase {
 
         let shiftedIndexPath = try XCTUnwrap(collectionView.indexPathsForSelectedItems?.first)
         XCTAssertEqual(shiftedIndexPath, IndexPath(item: 0, section: 0))
-        XCTAssertEqual(adapter.itemIdentity(at: shiftedIndexPath), selectedIdentity)
+        XCTAssertEqual(adapter.rowIdentity(at: shiftedIndexPath), selectedIdentity)
         XCTAssertTrue(adapter.collectionView(collectionView, canFocusItemAt: shiftedIndexPath))
 
         let noSections: [ListSection<Int>] = []
@@ -1222,14 +1204,11 @@ final class ListKitCoreTests: XCTestCase {
         let adapter = CollectionListAdapter<Int>(collectionView: collectionView)
 
         func outlineSection(headerVersion: Int) -> ListSection<Int> {
-            let header: ListSectionSupplementary<Int> = SectionSupplementary(
-                HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                ,
-                elementID: "outline-header") { view, _ in
+            let header: ListSectionSupplementary<Int, HeaderView> = SectionSupplementary(
+                "outline-header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { view, _ in
                     view.title = "Header \(headerVersion)"
                 }
-                .refreshID(headerVersion)
-                .refresh(when: .refreshIDChanges)
+                .refresh(id: headerVersion, when: .idChanges)
 
             return ListSection(1) {
                 DisclosureGroup(
@@ -1284,7 +1263,7 @@ final class ListKitCoreTests: XCTestCase {
 
         XCTAssertEqual(reinsertResult.insertedSectionCount, 1)
         XCTAssertEqual(reinsertResult.insertedRowCount, 2)
-        XCTAssertEqual(reinsertResult.supplementaryRefreshIDChangedCount, 0)
+        XCTAssertEqual(reinsertResult.supplementaryIDChangedCount, 0)
         XCTAssertEqual(reinsertResult.animation.outlineAnimatedSectionCount, 1)
         XCTAssertTrue(reinsertResult.animation.layoutInvalidated)
         XCTAssertEqual(adapter.indexPaths(forRowID: "parent", in: 1), [IndexPath(item: 0, section: 1)])
@@ -1292,8 +1271,8 @@ final class ListKitCoreTests: XCTestCase {
     }
 
     func testApplyPlannerReportsMovesAndChangedSections() {
-        let first = makeTestListNode("first", refreshID: 1)
-        let second = makeTestListNode("second", refreshID: 1)
+        let first = makeTestListNode("first", id: 1)
+        let second = makeTestListNode("second", id: 1)
         let plan = ListApplyPlanner.makePlan(
             old: [
                 ListSectionSnapshot(sectionID: AnyListID(0), rows: [first, second], supplementaries: [])
@@ -1357,8 +1336,8 @@ final class ListKitCoreTests: XCTestCase {
     }
 
     func testApplyPlannerTreatsRowRehomedToAnotherSectionAsDeleteAndInsert() {
-        let oldRow = makeTestListNode("row", refreshID: 1, sectionID: 0)
-        let rehomedRow = makeTestListNode("row", refreshID: 1, sectionID: 1)
+        let oldRow = makeTestListNode("row", id: 1, sectionID: 0)
+        let rehomedRow = makeTestListNode("row", id: 1, sectionID: 1)
         let plan = ListApplyPlanner.makePlan(
             old: [
                 ListSectionSnapshot(sectionID: AnyListID(0), rows: [oldRow], supplementaries: []),
@@ -1592,12 +1571,12 @@ final class ListKitCoreTests: XCTestCase {
                         Row(model: user, cell: VIPUserCell.self) { cell, user, _ in
                             cell.name = user.name
                         }
-                        .refreshID(user.version)
+                        .refresh(id: user.version)
                     } else {
                         Row(model: user, cell: NormalUserCell.self) { cell, user, _ in
                             cell.name = user.name
                         }
-                        .refreshID(user.version)
+                        .refresh(id: user.version)
                     }
                 }
             } layout: {
@@ -1611,9 +1590,7 @@ final class ListKitCoreTests: XCTestCase {
 
             } supplementaries: {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "header") { view, _ in
+                    "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { view, _ in
                         view.title = "Users"
                     }
             }
@@ -1714,6 +1691,17 @@ final class ListKitCoreTests: XCTestCase {
                     ]
                 )
             ))
+        let collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        if #available(iOS 17.0, *) {
+            collection.traitOverrides.displayScale = 2
+            collection.updateTraitsIfNeeded()
+            XCTAssertEqual(layout.separatorHeight, 0.5)
+            collection.traitOverrides.displayScale = 3
+            collection.updateTraitsIfNeeded()
+            XCTAssertEqual(layout.separatorHeight, 1.0 / 3.0)
+        }
+        layout.separatorHeight = 1.25
+        XCTAssertEqual(layout.separatorHeight, 1.25)
         XCTAssertEqual(layout.separatorInsets, .zero)
         layout.separatorInsets = .init(top: 0, leading: 12, bottom: 0, trailing: 12)
         XCTAssertEqual(layout.separatorInsets.leading, 12)
@@ -1874,23 +1862,23 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertEqual(view?.title, UICollectionView.elementKindSectionHeader)
     }
 
-    func testIdentityUsesCellTypeAndRefreshIDSeparately() {
+    func testCellTypeAffectsIdentityButRuleIDDoesNot() {
         let normal = Row(
             1, model: User(id: 1, name: "A", isVIP: false, version: 1), cell: NormalUserCell.self
         ) { _, _, _ in }
-            .refreshID(1)
+            .refresh(id: 1)
             .eraseToAnyListRow(sectionID: 0)
         let refreshed = Row(
             1, model: User(id: 1, name: "B", isVIP: false, version: 2), cell: NormalUserCell.self
         ) { _, _, _ in }
-            .refreshID(2)
+            .refresh(id: 2)
             .eraseToAnyListRow(sectionID: 0)
         let vip = Row(1, model: User(id: 1, name: "B", isVIP: true, version: 2), cell: VIPUserCell.self) { _, _, _ in }
-            .refreshID(2)
+            .refresh(id: 2)
             .eraseToAnyListRow(sectionID: 0)
 
         XCTAssertEqual(normal.identity, refreshed.identity)
-        XCTAssertNotEqual(normal.refreshID, refreshed.refreshID)
+        XCTAssertNotEqual(normal.refreshRule.id, refreshed.refreshRule.id)
         XCTAssertNotEqual(normal.identity, vip.identity)
     }
 
@@ -1994,9 +1982,7 @@ final class ListKitCoreTests: XCTestCase {
 
         } supplementaries: {
             SectionSupplementary(
-                HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                ,
-                elementID: "header") { _, _ in }.onTapGesture { context in
+                "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }.onTapGesture { context in
                     context.send(UserEvent.headerTap)
                 }
         }
@@ -2048,14 +2034,10 @@ final class ListKitCoreTests: XCTestCase {
 
             } supplementaries: {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "same-header") { _, _ in }
+                    "same-header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
 
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "same-header") { _, _ in }
+                    "same-header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
             }
 
             ListSection(0) {
@@ -2177,8 +2159,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row(1, model: User(id: 1, name: "A", isVIP: false, version: 1), cell: NormalUserCell.self) {
                     _, _, _ in
                 }
-                .refreshID(1)
-                .refresh(when: .refreshIDChanges, scope: .allMatching)
+                .refresh(id: 1, when: .idChanges, scope: .allMatching)
             }
         }
 
@@ -2187,8 +2168,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row(1, model: User(id: 1, name: "B", isVIP: false, version: 2), cell: NormalUserCell.self) {
                     _, _, _ in
                 }
-                .refreshID(2)
-                .refresh(when: .refreshIDChanges, scope: .allMatching)
+                .refresh(id: 2, when: .idChanges, scope: .allMatching)
                 Row(2, model: User(id: 2, name: "C", isVIP: false, version: 1), cell: NormalUserCell.self) {
                     _, _, _ in
                 }
@@ -2197,7 +2177,7 @@ final class ListKitCoreTests: XCTestCase {
 
         XCTAssertEqual(result.insertedRowCount, 1)
         XCTAssertEqual(result.keptRowCount, 1)
-        XCTAssertEqual(result.rowRefreshIDChangedCount, 1)
+        XCTAssertEqual(result.rowIDChangedCount, 1)
         XCTAssertEqual(result.refreshMetrics.snapshotReconfiguredRowCount, 1)
 
         let duplicateResult = adapter.apply(
@@ -2231,8 +2211,7 @@ final class ListKitCoreTests: XCTestCase {
                 Row(1, model: User(id: 1, name: "A", isVIP: false, version: 1), cell: NormalUserCell.self) {
                     _, _, _ in
                 }
-                .refreshID(1)
-                .refresh(when: .refreshIDChanges, scope: .allMatching)
+                .refresh(id: 1, when: .idChanges, scope: .allMatching)
             }
         }
 
@@ -2243,13 +2222,12 @@ final class ListKitCoreTests: XCTestCase {
                 Row(1, model: User(id: 1, name: "B", isVIP: false, version: 2), cell: NormalUserCell.self) {
                     _, _, _ in
                 }
-                .refreshID(2)
-                .refresh(when: .refreshIDChanges, scope: .allMatching)
+                .refresh(id: 2, when: .idChanges, scope: .allMatching)
             }
         }
 
         XCTAssertEqual(result.keptRowCount, 1)
-        XCTAssertEqual(result.rowRefreshIDChangedCount, 1)
+        XCTAssertEqual(result.rowIDChangedCount, 1)
         XCTAssertEqual(result.refreshMetrics.snapshotReconfiguredRowCount, 1)
         XCTAssertEqual(result.refreshMetrics.visibleReconfiguredRowCount, 0)
     }
@@ -2610,12 +2588,11 @@ final class ListKitCoreTests: XCTestCase {
 
     func testSectionMetadataSelectionAndSupplementaryEnhancements() {
         let header = Supplementary(
-            UICollectionView.elementKindSectionHeader,
-            elementID: "header",
+            "header",
+            kind: UICollectionView.elementKindSectionHeader,
             view: HeaderView.self
         ) { _, _ in }
-            .refreshID(2)
-            .refresh(when: .refreshIDChanges)
+            .refresh(id: 2, when: .idChanges)
 
         let section = ListSection(0) {
             Row(1, model: User(id: 1, name: "A", isVIP: false, version: 1), cell: NormalUserCell.self) {
@@ -2638,7 +2615,7 @@ final class ListKitCoreTests: XCTestCase {
             SectionSupplementary(header)
 
             SectionSupplementary(
-                HeaderView.self, kind: "badge", elementID: "badge"
+                "badge", kind: "badge", view: HeaderView.self
             ) { _, _ in }
         } decorations: {
             SectionDecoration(kind: "section-decoration", elementKind: "user-background")
@@ -2655,7 +2632,7 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertEqual(section.decorations.first?.elementKind, "user-background")
         XCTAssertEqual(section.decorations.first?.kind, "section-decoration")
         XCTAssertTrue(section.rows[0].isSelected == true)
-        XCTAssertEqual(section.supplementaries[0].refreshRule.trigger, .refreshIDChanges)
+        XCTAssertEqual(section.supplementaries[0].refreshRule.when, .idChanges)
         XCTAssertEqual(
             section.supplementaries.map(\.kind), [UICollectionView.elementKindSectionHeader, "badge"])
     }
@@ -2760,10 +2737,10 @@ final class ListKitCoreTests: XCTestCase {
                 }
 
         } supplementaries: {
-            SectionSupplementary(HeaderView.self, kind: "dot", elementID: "dot") { _, _ in }
+            SectionSupplementary("dot", kind: "dot", view: HeaderView.self) { _, _ in }
         }
 
-        let layout = section.layoutSource.options?.items.first { $0.kind == "dot" }
+        let layout = section.layout.options?.items.first { $0.kind == "dot" }
 
         XCTAssertEqual(layout?.itemAnchor, .topTrailing)
         XCTAssertEqual(layout?.anchorFractionalOffset, ListLayoutPoint(x: 0.2, y: -0.2))
@@ -2815,9 +2792,7 @@ final class ListKitCoreTests: XCTestCase {
                 }
             } supplementaries: {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "history") { _, _ in }
+                    "history", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
             }
         }
 
@@ -2853,7 +2828,7 @@ final class ListKitCoreTests: XCTestCase {
             }
         }
 
-        guard case .custom(let custom) = section.layoutSource else { return XCTFail("Expected custom") }
+        guard case .custom(let custom) = section.layout else { return XCTFail("Expected custom") }
         XCTAssertEqual(custom.layoutKey.typed(String.self), "manual")
         XCTAssertNil(section.declaredLayout)
     }
@@ -2887,23 +2862,19 @@ final class ListKitCoreTests: XCTestCase {
                 }
         } supplementaries: {
             SectionSupplementary(
-                HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                ,
-                elementID: "header") { _, _ in }
+                "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
 
             SectionSupplementary(
-                HeaderView.self, kind: UICollectionView.elementKindSectionFooter
-                ,
-                elementID: "footer") { _, _ in }
+                "footer", kind: UICollectionView.elementKindSectionFooter, view: HeaderView.self) { _, _ in }
 
             SectionSupplementary(
-                HeaderView.self, kind: "badge", elementID: "badge"
+                "badge", kind: "badge", view: HeaderView.self
             ) { _, _ in }
 
-            SectionSupplementary(HeaderView.self, kind: "dot", elementID: "dot") { _, _ in }
+            SectionSupplementary("dot", kind: "dot", view: HeaderView.self) { _, _ in }
         }
 
-        let layouts = section.layoutSource.options!.items
+        let layouts = section.layout.options!.items
         let layoutSection = section.resolvedForTesting()
         let boundaryKinds = Set(layoutSection.boundarySupplementaryItems.map(\.elementKind))
         let dotItem = layouts.first { $0.kind == "dot" }?.makeItem()
@@ -2948,17 +2919,13 @@ final class ListKitCoreTests: XCTestCase {
 
         } supplementaries: {
             SectionSupplementary(
-                HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                ,
-                elementID: "header") { _, _ in }
+                "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
 
             SectionSupplementary(
-                HeaderView.self, kind: UICollectionView.elementKindSectionFooter
-                ,
-                elementID: "footer") { _, _ in }
+                "footer", kind: UICollectionView.elementKindSectionFooter, view: HeaderView.self) { _, _ in }
 
             SectionSupplementary(
-                HeaderView.self, kind: "badge", elementID: "badge"
+                "badge", kind: "badge", view: HeaderView.self
             ) { _, _ in }
         }
 
@@ -2986,21 +2953,17 @@ final class ListKitCoreTests: XCTestCase {
         } supplementaries: {
             if false {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "header") { _, _ in }
+                    "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
             }
 
             if false {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionFooter
-                    ,
-                    elementID: "footer") { _, _ in }
+                    "footer", kind: UICollectionView.elementKindSectionFooter, view: HeaderView.self) { _, _ in }
             }
 
             if false {
                 SectionSupplementary(
-                    HeaderView.self, kind: "badge", elementID: "badge"
+                    "badge", kind: "badge", view: HeaderView.self
                 ) { _, _ in }
             }
         }
@@ -3219,9 +3182,7 @@ final class ListKitCoreTests: XCTestCase {
             } supplementaries: {
                 if false {
                     SectionSupplementary(
-                        HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                        ,
-                        elementID: "header") { _, _ in }
+                        "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
                 }
             }
         }
@@ -3254,9 +3215,7 @@ final class ListKitCoreTests: XCTestCase {
 
             } supplementaries: {
                 SectionSupplementary(
-                    HeaderView.self, kind: UICollectionView.elementKindSectionHeader
-                    ,
-                    elementID: "header") { _, _ in }
+                    "header", kind: UICollectionView.elementKindSectionHeader, view: HeaderView.self) { _, _ in }
             } decorations: {
                 SectionDecoration(HeaderView.self, kind: "section-decoration")
             }
@@ -3354,7 +3313,7 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertTrue(adapter.lastLayoutDiagnostics.isEmpty)
     }
 
-    func testAdapterFindsIndexPathsAndScrollsToLastItemByRowID() {
+    func testAdapterFindsIndexPathsAndScrollsToLastRowByRowID() {
         let collectionView = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 200, height: 200),
             collectionViewLayout: UICollectionViewFlowLayout())
@@ -3376,14 +3335,14 @@ final class ListKitCoreTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(adapter.itemCount(in: 10), 2)
-        XCTAssertEqual(adapter.itemCount(in: 20), 1)
+        XCTAssertEqual(adapter.rowCount(in: 10), 2)
+        XCTAssertEqual(adapter.rowCount(in: 20), 1)
         XCTAssertEqual(adapter.indexPaths(forRowID: "second", in: 10), [IndexPath(item: 1, section: 0)])
         XCTAssertEqual(
             adapter.indexPaths(forRowID: "second"),
             [IndexPath(item: 1, section: 0), IndexPath(item: 0, section: 1)])
-        XCTAssertTrue(adapter.scrollToLastItem(in: 10, animated: false))
-        XCTAssertFalse(adapter.scrollToLastItem(in: 999, animated: false))
+        XCTAssertTrue(adapter.scrollToLastRow(in: 10, animated: false))
+        XCTAssertFalse(adapter.scrollToLastRow(in: 999, animated: false))
     }
 
     func testAdapterAppliesPrebuiltListSections() {
@@ -3400,7 +3359,7 @@ final class ListKitCoreTests: XCTestCase {
 
         adapter.apply(sections, transaction: .disabled)
 
-        XCTAssertEqual(adapter.itemCount(in: 0), 1)
+        XCTAssertEqual(adapter.rowCount(in: 0), 1)
     }
 
     func testAdapterVisibleRefreshAPIsTargetOnlyMatchingVisibleRows() {
@@ -3429,8 +3388,8 @@ final class ListKitCoreTests: XCTestCase {
 
         let displayCountBeforeRefresh = displayCount
         let reconfigured = expectation(description: "collection visible row reconfigured")
-        _ = adapter.reconfigureRows(
-            forRowID: "first",
+        _ = adapter.refresh(
+            .row("first"),
             in: 0,
             scope: .visible,
             transaction: .disabled
@@ -3441,14 +3400,15 @@ final class ListKitCoreTests: XCTestCase {
         wait(for: [reconfigured], timeout: 1)
         XCTAssertEqual(displayCount, displayCountBeforeRefresh)
         XCTAssertEqual(
-            adapter.reconfigureRows(forRowID: "missing", in: 0, scope: .visible).matchedTargetCount,
+            adapter.refresh(.row("missing"), in: 0, scope: .visible).matchedTargetCount,
             0
         )
         let reloaded = expectation(description: "collection visible row reloaded")
-        _ = adapter.reloadRows(
-            forRowID: "first",
+        _ = adapter.refresh(
+            .row("first"),
             in: 0,
             scope: .visible,
+            action: .reload,
             transaction: .disabled
         ) { summary in
             XCTAssertEqual(summary.refreshMetrics.reloadedRowCount, 1)
@@ -3456,12 +3416,12 @@ final class ListKitCoreTests: XCTestCase {
         }
         wait(for: [reloaded], timeout: 1)
         XCTAssertEqual(
-            adapter.reloadRows(forRowID: "missing", in: 0, scope: .visible).matchedTargetCount,
+            adapter.refresh(.row("missing"), in: 0, scope: .visible, action: .reload).matchedTargetCount,
             0
         )
     }
 
-    func testAdapterRefreshesVisibleItemSupplementaryWhenRefreshIDChanges() {
+    func testAdapterRefreshesVisibleItemSupplementaryWhenContentVersionChanges() {
         let kind = "badge"
         let collectionView = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 240, height: 160),
@@ -3470,8 +3430,8 @@ final class ListKitCoreTests: XCTestCase {
         var configuredCount = 0
         var badgePrefix = "one"
 
-        func applyBadge(refreshID: Int) -> ListApplySummary {
-            let applyCompleted = expectation(description: "badge apply \(refreshID)")
+        func applyBadge(id: Int) -> ListApplySummary {
+            let applyCompleted = expectation(description: "badge apply \(id)")
             let result = adapter.apply(
                 transaction: .disabled,
                 completion: { _ in
@@ -3496,21 +3456,20 @@ final class ListKitCoreTests: XCTestCase {
 
                 } supplementaries: {
                     SectionSupplementary(
-                        BadgeView.self, kind: kind, elementID: "badge"
+                        "badge", kind: kind, view: BadgeView.self
                     ) { view, context in
                         configuredCount += 1
                         view.value = "\(badgePrefix)-\(context.indexPath.item)"
                         view.configuredIndexPath = context.indexPath
                     }
-                    .refreshID(refreshID)
-                    .refresh(when: .refreshIDChanges)
+                    .refresh(id: id, when: .idChanges)
                 }
             }
             wait(for: [applyCompleted], timeout: 1)
             return result
         }
 
-        _ = applyBadge(refreshID: 1)
+        _ = applyBadge(id: 1)
         collectionView.collectionViewLayout = adapter.makeCompositionalLayout()
         collectionView.reloadData()
         collectionView.layoutIfNeeded()
@@ -3519,11 +3478,11 @@ final class ListKitCoreTests: XCTestCase {
 
         let countBeforeRefresh = configuredCount
         badgePrefix = "two"
-        let result = applyBadge(refreshID: 2)
+        let result = applyBadge(id: 2)
         collectionView.layoutIfNeeded()
         let refreshedBadges = visibleBadgeViews(in: collectionView, kind: kind)
 
-        XCTAssertEqual(result.supplementaryRefreshIDChangedCount, 1)
+        XCTAssertEqual(result.supplementaryIDChangedCount, 1)
         XCTAssertEqual(
             adapter.lastApplySummary.refreshMetrics.visibleReconfiguredSupplementaryCount,
             initialBadgeCount)
@@ -3540,8 +3499,8 @@ final class ListKitCoreTests: XCTestCase {
         var configuredCount = 0
         var badgePrefix = "one"
 
-        func applyBadge(refreshID: Int) -> ListApplySummary {
-            let applyCompleted = expectation(description: "never badge apply \(refreshID)")
+        func applyBadge(id: Int) -> ListApplySummary {
+            let applyCompleted = expectation(description: "never badge apply \(id)")
             let result = adapter.apply(
                 transaction: .disabled,
                 completion: { _ in
@@ -3566,21 +3525,20 @@ final class ListKitCoreTests: XCTestCase {
 
                 } supplementaries: {
                     SectionSupplementary(
-                        BadgeView.self, kind: kind, elementID: "badge"
+                        "badge", kind: kind, view: BadgeView.self
                     ) { view, context in
                         configuredCount += 1
                         view.value = "\(badgePrefix)-\(context.indexPath.item)"
                         view.configuredIndexPath = context.indexPath
                     }
-                    .refreshID(refreshID)
-                    .refresh(when: .never)
+                    .refresh(id: id, when: .never)
                 }
             }
             wait(for: [applyCompleted], timeout: 1)
             return result
         }
 
-        _ = applyBadge(refreshID: 1)
+        _ = applyBadge(id: 1)
         collectionView.collectionViewLayout = adapter.makeCompositionalLayout()
         collectionView.reloadData()
         collectionView.layoutIfNeeded()
@@ -3589,11 +3547,11 @@ final class ListKitCoreTests: XCTestCase {
 
         let countBeforeRefresh = configuredCount
         badgePrefix = "two"
-        let result = applyBadge(refreshID: 2)
+        let result = applyBadge(id: 2)
         collectionView.layoutIfNeeded()
         let badgesAfterApply = visibleBadgeViews(in: collectionView, kind: kind)
 
-        XCTAssertEqual(result.supplementaryRefreshIDChangedCount, 1)
+        XCTAssertEqual(result.supplementaryIDChangedCount, 1)
         XCTAssertEqual(adapter.lastApplySummary.refreshMetrics.visibleReconfiguredSupplementaryCount, 0)
         XCTAssertEqual(configuredCount, countBeforeRefresh)
         XCTAssertEqual(Set(badgesAfterApply.map(\.value)), ["one-0", "one-1"])
@@ -3608,8 +3566,8 @@ final class ListKitCoreTests: XCTestCase {
         let adapter = CollectionListAdapter<Int>(collectionView: collectionView)
 
         func applyBadge(hasTapHandler: Bool) {
-            var supplementary: ListSectionSupplementary<Int> = SectionSupplementary(
-                BadgeView.self, kind: kind, elementID: "badge"
+            var supplementary: ListSectionSupplementary<Int, BadgeView> = SectionSupplementary(
+                "badge", kind: kind, view: BadgeView.self
             ) { _, _ in }.refresh(when: .never)
             if hasTapHandler {
                 supplementary = supplementary.onTapGesture { _ in }
@@ -3651,7 +3609,7 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertTrue(visibleBadge?.gestureRecognizers?.isEmpty == true)
     }
 
-    func testReconfigureVisibleSupplementariesTargetsKindSectionAndRowID() {
+    func testRefreshTargetsSupplementaryKindSectionAndRowID() async {
         let kind = "badge"
         let collectionView = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 240, height: 160),
@@ -3662,13 +3620,7 @@ final class ListKitCoreTests: XCTestCase {
             "second": "B",
         ]
 
-        let applyCompleted = expectation(description: "manual badge apply")
-        adapter.apply(
-            transaction: .disabled,
-            completion: { _ in
-                applyCompleted.fulfill()
-            }
-        ) {
+        await adapter.apply(transaction: .disabled) {
             ListSection(0) {
                 Row("first", model: "First", cell: NormalUserCell.self) { cell, model, _ in
                     cell.name = model
@@ -3686,7 +3638,7 @@ final class ListKitCoreTests: XCTestCase {
                     }
 
             } supplementaries: {
-                SectionSupplementary(BadgeView.self, kind: kind, elementID: "badge") {
+                SectionSupplementary("badge", kind: kind, view: BadgeView.self) {
                     view, context in
                     let rowID = context.indexPath.item == 0 ? "first" : "second"
                     view.value = badgeValues[rowID]
@@ -3695,7 +3647,6 @@ final class ListKitCoreTests: XCTestCase {
                 .refresh(when: .never)
             }
         }
-        wait(for: [applyCompleted], timeout: 1)
         collectionView.collectionViewLayout = adapter.makeCompositionalLayout()
         collectionView.reloadData()
         collectionView.layoutIfNeeded()
@@ -3703,17 +3654,28 @@ final class ListKitCoreTests: XCTestCase {
 
         badgeValues["first"] = "A2"
         badgeValues["second"] = "B2"
-        let refreshedCount = adapter.reconfigureVisibleSupplementaries(
-            ofKind: kind, forRowID: "first", in: 0)
+        let refreshed = await adapter.refresh(
+            .supplementary(kind: kind, forRowID: "first"), in: 0, scope: .visible)
         collectionView.layoutIfNeeded()
         let badgesAfterRefresh = visibleBadgeViews(in: collectionView, kind: kind)
 
-        XCTAssertEqual(refreshedCount, 1)
+        XCTAssertEqual(refreshed.refreshMetrics.visibleReconfiguredSupplementaryCount, 1)
         XCTAssertEqual(badgesAfterRefresh.first { $0.configuredIndexPath?.item == 0 }?.value, "A2")
         XCTAssertEqual(badgesAfterRefresh.first { $0.configuredIndexPath?.item == 1 }?.value, "B")
-        XCTAssertEqual(adapter.reconfigureVisibleSupplementaries(ofKind: "missing", in: 0), 0)
-        XCTAssertEqual(
-            adapter.reconfigureVisibleSupplementaries(ofKind: kind, forRowID: "missing", in: 0), 0)
+        let missingKind = await adapter.refresh(.supplementary(kind: "missing"), in: 0, scope: .visible)
+        let missingRow = await adapter.refresh(.supplementary(kind: kind, forRowID: "missing"), in: 0, scope: .visible)
+        XCTAssertEqual(missingKind.matchedTargetCount, 0)
+        XCTAssertEqual(missingRow.matchedTargetCount, 0)
+
+        let all = await adapter.refresh(.supplementary(kind: kind, forRowID: "second"), in: 0)
+        XCTAssertEqual(all.matchedTargetCount, 1)
+        XCTAssertEqual(all.refreshMetrics.visibleReconfiguredSupplementaryCount, 1)
+        XCTAssertEqual(badgesAfterRefresh.first { $0.configuredIndexPath?.item == 1 }?.value, "B2")
+        let overlapping = await adapter.refresh([
+            .supplementary(kind: kind), .supplementary(kind: kind, forRowID: "second")
+        ])
+        XCTAssertEqual(overlapping.matchedTargetCount, 1)
+        XCTAssertEqual(overlapping.refreshMetrics.visibleReconfiguredSupplementaryCount, 2)
     }
 
     func testAdapterInvalidatesLayoutWhenItemSupplementaryLayoutChanges() {
@@ -3743,7 +3705,7 @@ final class ListKitCoreTests: XCTestCase {
 
                 } supplementaries: {
                     SectionSupplementary(
-                        BadgeView.self, kind: "badge", elementID: "badge"
+                        "badge", kind: "badge", view: BadgeView.self
                     ) { _, _ in }
                 }
             }
@@ -3773,7 +3735,7 @@ final class ListKitCoreTests: XCTestCase {
                 }
         } supplementaries: {
             SectionSupplementary(
-                HeaderView.self, kind: "badge", elementID: "badge"
+                "badge", kind: "badge", view: HeaderView.self
             ) { _, _ in }
         }
 
@@ -3784,18 +3746,18 @@ final class ListKitCoreTests: XCTestCase {
     }
 
     func testApplyPlannerBuildsSharedSummaryAndRefreshPlan() {
-        let keptOld = makeTestListNode("kept", refreshID: 1)
-        let deletedOld = makeTestListNode("deleted", refreshID: 1)
+        let keptOld = makeTestListNode("kept", id: 1)
+        let deletedOld = makeTestListNode("deleted", id: 1)
         let keptNew = makeTestListNode(
             "kept",
-            refreshID: 2,
-            policy: .refreshIDChanges,
+            id: 2,
+            when: .idChanges,
             scope: .allMatching
         )
-        let insertedNew = makeTestListNode("inserted", refreshID: 1)
-        let headerOld = makeTestListNode("header", refreshID: 1, role: .supplementary)
+        let insertedNew = makeTestListNode("inserted", id: 1)
+        let headerOld = makeTestListNode("header", id: 1, role: .supplementary)
         let headerNew = makeTestListNode(
-            "header", refreshID: 2, policy: .refreshIDChanges, role: .supplementary)
+            "header", id: 2, when: .idChanges, role: .supplementary)
 
         let plan = ListApplyPlanner.makePlan(
             old: [
@@ -3821,9 +3783,9 @@ final class ListKitCoreTests: XCTestCase {
         XCTAssertEqual(plan.initialSummary.insertedRowCount, 1)
         XCTAssertEqual(plan.initialSummary.deletedRowCount, 1)
         XCTAssertEqual(plan.initialSummary.keptRowCount, 1)
-        XCTAssertEqual(plan.initialSummary.rowRefreshIDChangedCount, 1)
+        XCTAssertEqual(plan.initialSummary.rowIDChangedCount, 1)
         XCTAssertEqual(plan.initialSummary.refreshMetrics.snapshotReconfiguredRowCount, 1)
-        XCTAssertEqual(plan.initialSummary.supplementaryRefreshIDChangedCount, 1)
+        XCTAssertEqual(plan.initialSummary.supplementaryIDChangedCount, 1)
         XCTAssertEqual(
             plan.completedSummary(
                 visibleReconfiguredRowCount: 3,
@@ -3845,12 +3807,12 @@ final class ListKitCoreTests: XCTestCase {
     func testApplyPlannerRoutesEveryTriggerScopeAndRowActionCombination() {
         let triggers: [ListRefreshTrigger] = [
             .automatic,
-            .refreshIDChanges,
+            .idChanges,
             .everyApply,
             .never,
         ]
         let scopes: [ListRefreshScope] = [.visible, .allMatching]
-        let actions: [ListRowRefreshAction] = [
+        let actions: [ListRefreshAction] = [
             .reconfigure(layout: .none),
             .reconfigure(layout: .invalidate),
             .reload,
@@ -3861,15 +3823,15 @@ final class ListKitCoreTests: XCTestCase {
                 for action in actions {
                     let old = makeTestListNode(
                         "row",
-                        refreshID: 1,
-                        policy: trigger,
+                        id: 1,
+                        when: trigger,
                         scope: scope,
                         action: action
                     )
                     let new = makeTestListNode(
                         "row",
-                        refreshID: 2,
-                        policy: trigger,
+                        id: 2,
+                        when: trigger,
                         scope: scope,
                         action: action
                     )
@@ -3909,28 +3871,28 @@ final class ListKitCoreTests: XCTestCase {
     func testApplyPlannerResolvesDuplicateActionConflictToStrongestAction() {
         let old = makeTestListNode(
             "row",
-            refreshID: 1,
-            policy: .refreshIDChanges,
+            id: 1,
+            when: .idChanges,
             scope: .allMatching
         )
         let reconfigure = makeTestListNode(
             "row",
-            refreshID: 2,
-            policy: .refreshIDChanges,
+            id: 2,
+            when: .idChanges,
             scope: .allMatching,
             action: .reconfigure(layout: .none)
         )
         let invalidate = makeTestListNode(
             "row",
-            refreshID: 2,
-            policy: .refreshIDChanges,
+            id: 2,
+            when: .idChanges,
             scope: .allMatching,
             action: .reconfigure(layout: .invalidate)
         )
         let reload = makeTestListNode(
             "row",
-            refreshID: 2,
-            policy: .refreshIDChanges,
+            id: 2,
+            when: .idChanges,
             scope: .allMatching,
             action: .reload
         )
@@ -3956,19 +3918,19 @@ final class ListKitCoreTests: XCTestCase {
     }
 
     func testVisibleRefreshRuleUsesTriggerAndScope() {
-        let oldVersion = makeTestListNode("row", refreshID: 1)
-        let stableAutomatic = makeTestListNode("row", refreshID: 1)
-        let changedAutomatic = makeTestListNode("row", refreshID: 2)
-        let unversionedOld = makeTestListNode("row", refreshID: nil)
-        let unversionedNew = makeTestListNode("row", refreshID: nil)
+        let oldVersion = makeTestListNode("row", id: 1)
+        let stableAutomatic = makeTestListNode("row", id: 1)
+        let changedAutomatic = makeTestListNode("row", id: 2)
+        let unversionedOld = makeTestListNode("row", id: nil)
+        let unversionedNew = makeTestListNode("row", id: nil)
         let changedDiffable = makeTestListNode(
             "row",
-            refreshID: 2,
-            policy: .refreshIDChanges,
+            id: 2,
+            when: .idChanges,
             scope: .allMatching
         )
-        let changedVisible = makeTestListNode("row", refreshID: 2, policy: .refreshIDChanges)
-        let stableAlways = makeTestListNode("row", refreshID: 1, policy: .everyApply)
+        let changedVisible = makeTestListNode("row", id: 2, when: .idChanges)
+        let stableAlways = makeTestListNode("row", id: 1, when: .everyApply)
 
         XCTAssertFalse(
             ListApplyPlanner.shouldRefreshVisibleRow(
@@ -4009,22 +3971,22 @@ final class ListKitCoreTests: XCTestCase {
 
         let stableSupplementary = makeTestListNode(
             "header",
-            refreshID: 1,
+            id: 1,
             role: .supplementary
         )
         let changedSupplementary = makeTestListNode(
             "header",
-            refreshID: 2,
+            id: 2,
             role: .supplementary
         )
         XCTAssertFalse(
-            ListApplyPlanner.shouldRefreshVisibleSupplementary(
+            ListApplyPlanner.shouldReconfigureSupplementary(
                 stableSupplementary,
                 oldSupplementary: stableSupplementary
             )
         )
         XCTAssertTrue(
-            ListApplyPlanner.shouldRefreshVisibleSupplementary(
+            ListApplyPlanner.shouldReconfigureSupplementary(
                 changedSupplementary,
                 oldSupplementary: stableSupplementary
             )
@@ -4033,21 +3995,21 @@ final class ListKitCoreTests: XCTestCase {
 
     func testApplyPlannerReloadActionOnlyTargetsKeptRows() {
         let oldRows = [
-            makeTestListNode("kept", refreshID: 1),
-            makeTestListNode("deleted", refreshID: 1),
+            makeTestListNode("kept", id: 1),
+            makeTestListNode("deleted", id: 1),
         ]
         let newRows = [
             makeTestListNode(
                 "kept",
-                refreshID: 1,
-                policy: .everyApply,
+                id: 1,
+                when: .everyApply,
                 scope: .allMatching,
                 action: .reload
             ),
             makeTestListNode(
                 "inserted",
-                refreshID: 1,
-                policy: .everyApply,
+                id: 1,
+                when: .everyApply,
                 scope: .allMatching,
                 action: .reload
             ),
@@ -4071,12 +4033,12 @@ final class ListKitCoreTests: XCTestCase {
     }
 
     func testApplyPlannerStopsBeforeDiffableForDiagnosticsWarning() {
-        let oldRows = [makeTestListNode("kept", refreshID: 1)]
+        let oldRows = [makeTestListNode("kept", id: 1)]
         let newRows = [
             makeTestListNode(
                 "kept",
-                refreshID: 2,
-                policy: .refreshIDChanges,
+                id: 2,
+                when: .idChanges,
                 scope: .allMatching
             )
         ]
@@ -4269,31 +4231,24 @@ private final class InvalidationTrackingCompositionalLayout: UICollectionViewCom
 }
 
 private func makeTestListNode(
-    _ id: String,
-    refreshID: Int?,
+    _ rowID: String,
+    id: Int?,
     sectionID: Int = 0,
-    policy: ListRefreshTrigger = .automatic,
+    when: ListRefreshTrigger = .automatic,
     scope: ListRefreshScope = .visible,
-    action: ListRowRefreshAction = .reconfigure(layout: .none),
-    supplementaryAction: ListSupplementaryRefreshAction = .reconfigureVisible(layout: .none),
+    action: ListRefreshAction = .reconfigure(layout: .none),
     role: ListNodeRole = .row
 ) -> ListNodeSnapshot {
-    ListNodeSnapshot(
+    let rule = ListRefreshRule(id: id, when: when, scope: scope, action: action)
+    return ListNodeSnapshot(
         identity: AnyListIdentity(
             sectionID: AnyListID(sectionID),
-            rowID: AnyListID(id),
+            rowID: AnyListID(rowID),
             presentationID: role == .row
             ? ObjectIdentifier(NormalUserCell.self) : ObjectIdentifier(HeaderView.self),
             variant: role == .row ? nil : AnyListID("supplementary")
         ),
-        refreshID: refreshID.map(AnyListID.init),
-        refreshRule: role == .row
-        ? .row(ListRowRefreshRule(trigger: policy, scope: scope, action: action))
-        : .supplementary(
-            ListSupplementaryRefreshRule(
-                trigger: policy,
-                action: supplementaryAction
-            )),
+        refreshRule: rule,
         role: role
     )
 }

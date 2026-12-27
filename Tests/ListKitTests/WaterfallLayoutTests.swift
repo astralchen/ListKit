@@ -41,7 +41,7 @@ final class WaterfallLayoutTests: XCTestCase {
             Row(0, model: text, cell: WaterfallLabelCell.self) { cell, text, _ in
                 cell.label.text = text
                 cell.label.font = .preferredFont(forTextStyle: .body, compatibleWith: cell.traitCollection)
-            }.refreshID(text)
+            }.refresh(id: text)
         } layout: { WaterfallLayout(tracks: 2).trackSpacing(10) }], transaction: .disabled)
         f.render()
         let initial = try f.frame(0)
@@ -86,7 +86,7 @@ final class WaterfallLayoutTests: XCTestCase {
                     Row(id, model: length, cell: WaterfallLengthCell.self) { cell, length, context in
                         cell.length = length
                         if context.isMeasuring { measurements[id, default: 0] += 1 }
-                    }.refreshID(length).refresh(when: .refreshIDChanges)
+                    }.refresh(id: length, when: .idChanges)
                 }
             } layout: { WaterfallLayout(tracks: 1).lineSpacing(8) }], transaction: .disabled)
             f.render()
@@ -113,11 +113,11 @@ final class WaterfallLayoutTests: XCTestCase {
         let adapter = CollectionListAdapter<Int>(collectionView: collection)
         var measurements = 0, events = 0, displays = 0
         adapter.onEvent(MeasurementEvent.self) { _, _ in events += 1 }
-        func apply(_ value: CGFloat, rule: ListRowRefreshRule = .init()) throws {
+        func apply(_ value: CGFloat, rule: ListRefreshRule = .init()) throws {
             adapter.apply([ListSection(0) {
                 Row(0, model: value, cell: WaterfallLengthCell.self) { cell, value, context in
                     cell.length = value
-                    if context.isMeasuring { measurements += 1 }
+                    if (context as any ListEventContext).isMeasuring { measurements += 1 }
                     context.send(MeasurementEvent.ping)
                 }.refresh(rule).onAppear { _, _ in displays += 1 }
             } layout: { WaterfallLayout(tracks: 1) }], transaction: .disabled)
@@ -127,7 +127,7 @@ final class WaterfallLayoutTests: XCTestCase {
         try apply(40)
         try apply(80)
         XCTAssertEqual(measurements, 1)
-        try apply(80, rule: .init(trigger: .everyApply))
+        try apply(80, rule: .init(when: .everyApply))
         XCTAssertEqual(measurements, 2)
         XCTAssertEqual(events, 0)
         XCTAssertEqual(displays, 0)
@@ -153,7 +153,7 @@ final class WaterfallLayoutTests: XCTestCase {
         }
 
         let before = measurements
-        await f.adapter.reconfigureRows(forRowID: 0, layout: .invalidate, transaction: .disabled)
+        await f.adapter.refresh(.row(0), action: .reconfigure(layout: .invalidate), transaction: .disabled)
         XCTAssertEqual(try f.frame(0).height, 120, accuracy: 0.5)
         XCTAssertEqual(try f.frame(1).height, 40, accuracy: 0.5)
         XCTAssertEqual(measurements, [before[0] + 1, before[1]])
@@ -223,7 +223,7 @@ final class WaterfallLayoutTests: XCTestCase {
                     size: .init(width: .fractionalWidth(1), height: .absolute(52)), alignment: .top)
             }
         } supplementaries: {
-            SectionSupplementary(UICollectionReusableView.self, kind: header) { _, _ in }
+            SectionSupplementary(kind: header, view: UICollectionReusableView.self) { _, _ in }
         } decorations: {
             SectionDecoration(UICollectionReusableView.self, kind: "background")
         }], transaction: .disabled)
@@ -288,8 +288,7 @@ final class WaterfallLayoutTests: XCTestCase {
                 Row(id, model: height, cell: UICollectionViewCell.self) { cell, height, _ in
                     cell.contentConfiguration = WaterfallBoxConfiguration(height: height)
                 }
-                .refreshID(height)
-                .refresh(when: .automatic, scope: .visible)
+                .refresh(id: height, when: .automatic, scope: .visible)
             }
         } layout: {
             WaterfallLayout(tracks: 2).trackSpacing(10)
@@ -300,7 +299,7 @@ final class WaterfallLayoutTests: XCTestCase {
         ListSection(0) {
             for (id, value) in values.enumerated() {
                 Row(id, model: value, cell: WaterfallLengthCell.self) { cell, value, _ in cell.length = value }
-                    .refreshID(value)
+                    .refresh(id: value)
             }
         } layout: { layout }
     }

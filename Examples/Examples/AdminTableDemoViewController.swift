@@ -10,13 +10,14 @@ final class AdminTableDemoViewController: LiveRoomDesignScreenViewController {
         tableView.separatorStyle = .none
         tableView.sectionHeaderHeight = UITableView.automaticDimension
         tableView.accessibilityIdentifier = "admin-table-demo-table"
-        if #available(iOS 15.0, *) {
-            tableView.sectionHeaderTopPadding = 0
-        }
+        tableView.sectionHeaderTopPadding = 0
         return tableView
     }()
     private lazy var tableAdapter = TableListAdapter<AdminSection>(tableView: tableView)
     private let tableSummaryDetailLabel = UILabel()
+    private var displayCounts = DemoLifecycleCounts()
+    private let displaySummary = DemoLifecycleLabel(identifier: "admin-lifecycle-top")
+    private let bottomSummary = DemoLifecycleLabel(identifier: "admin-lifecycle-bottom")
 
     override func loadView() {
         view = tableView
@@ -159,7 +160,24 @@ final class AdminTableDemoViewController: LiveRoomDesignScreenViewController {
         tableSummaryDetailLabel.adjustsFontForContentSizeCategory = true
         tableSummaryDetailLabel.numberOfLines = 2
 
-        let textStack = UIStackView(arrangedSubviews: [title, tableSummaryDetailLabel])
+        let more = UIButton(type: .system, primaryAction: UIAction(title: "Load more") { [weak self] _ in
+            guard let self else { return }
+            self.viewModel.loadEarlierModerationEvents()
+            if self.tableView.tableFooterView == nil {
+                self.bottomSummary.textAlignment = .center
+                self.bottomSummary.show(self.displayCounts)
+                self.bottomSummary.frame = CGRect(x: 0, y: 0, width: self.tableView.bounds.width, height: 64)
+                self.tableView.tableFooterView = self.bottomSummary
+            }
+            self.render(transaction: .disabled)
+        })
+        more.accessibilityIdentifier = "admin-load-more"
+        more.setContentHuggingPriority(.required, for: .horizontal)
+        let heading = UIStackView(arrangedSubviews: [title, more])
+        heading.alignment = .center
+        heading.spacing = 8
+        displaySummary.show(displayCounts)
+        let textStack = UIStackView(arrangedSubviews: [heading, tableSummaryDetailLabel, displaySummary])
         textStack.axis = .vertical
         textStack.spacing = 6
         textStack.translatesAutoresizingMaskIntoConstraints = false
@@ -176,10 +194,25 @@ final class AdminTableDemoViewController: LiveRoomDesignScreenViewController {
     }
 
     private func configureEvents() {
+        tableAdapter.onEvent(DemoDisplayEvent.self) { [weak self] event, context in
+            guard let self, context.section(as: AdminSection.self) == .moderation else { return }
+            self.displayCounts.record(event, role: context.supplementaryRole, item: context.indexPath.item)
+            self.displaySummary.show(self.displayCounts)
+            self.bottomSummary.show(self.displayCounts)
+        }
+        tableAdapter.onEvent(DemoSupplementaryTap.self) { [weak self] tap, context in
+            guard let self, context.section(as: AdminSection.self) == .moderation else { return }
+            switch tap.role {
+            case .header: self.viewModel.recordSectionTap(.header)
+            case .footer: self.viewModel.recordSectionTap(.footer)
+            case .custom: return
+            }
+            self.render(transaction: .disabled)
+        }
         tableAdapter.onEvent(LiveRoomAdminEvent.self) { [weak self] event, context in
             guard let self,
                   context.section(as: AdminSection.self) == .moderation,
-                  context.item(as: String.self) != nil else { return }
+                  context.row(as: String.self) != nil else { return }
             switch event {
             case .selectionChanged(let id, let isSelected):
                 self.viewModel.setModerationSelection(id, isSelected: isSelected)
@@ -189,11 +222,11 @@ final class AdminTableDemoViewController: LiveRoomDesignScreenViewController {
             self.render(transaction: .automatic)
         }
         tableAdapter
-            .onPrefetchRows { [weak self] contexts in
-                self?.viewModel.recordPrefetch(itemCount: contexts.count)
+            .onPrefetch { [weak self] contexts in
+                self?.viewModel.recordPrefetch(rowCount: contexts.count)
             }
-            .onCancelPrefetchingRows { [weak self] contexts in
-                self?.viewModel.recordPrefetch(itemCount: contexts.count, cancelled: true)
+            .onCancelPrefetch { [weak self] contexts in
+                self?.viewModel.recordPrefetch(rowCount: contexts.count, cancelled: true)
             }
     }
 

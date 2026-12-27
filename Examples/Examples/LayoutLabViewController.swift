@@ -14,6 +14,14 @@ final class LayoutLabViewController: UIViewController {
     private let widthButton = UIButton(type: .system)
     private let countButton = UIButton(type: .system)
     private let explanation = UILabel()
+    private let tapSummary = UILabel()
+    private var displayCounts = DemoLifecycleCounts()
+    private let displaySummary = DemoLifecycleLabel(identifier: "lab-lifecycle")
+    private var taps = (header: 0, footer: 0, badge: 0) {
+        didSet {
+            tapSummary.text = "Header \(taps.header)   ·   Footer \(taps.footer)   ·   Badge \(taps.badge)"
+        }
+    }
     private var compactWidth: NSLayoutConstraint!
     private var compactHeight: NSLayoutConstraint!
 
@@ -37,6 +45,12 @@ final class LayoutLabViewController: UIViewController {
         controls.addArrangedSubview(actions)
         controls.addArrangedSubview(modes)
         controls.addArrangedSubview(explanation)
+        tapSummary.font = .preferredFont(forTextStyle: .subheadline)
+        tapSummary.adjustsFontForContentSizeCategory = true
+        tapSummary.numberOfLines = 0
+        tapSummary.accessibilityIdentifier = "lab-tap-summary"
+        controls.addArrangedSubview(tapSummary)
+        controls.addArrangedSubview(displaySummary)
         modes.accessibilityIdentifier = "layout-modes"
         modes.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -99,6 +113,27 @@ final class LayoutLabViewController: UIViewController {
             collection.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8),
             fullWidth, fullHeight,
         ])
+        adapter.onEvent(DemoDisplayEvent.self) { [weak self] event, context in
+            guard let self, self.configuration.showsBadges else { return }
+            self.displayCounts.record(event, role: context.supplementaryRole, item: context.indexPath.item)
+            self.displaySummary.show(self.displayCounts, includeBadge: true)
+        }
+        adapter.onEvent(DemoSupplementaryTap.self) { [weak self] tap, context in
+            guard let self else { return }
+            switch tap.role {
+            case .header:
+                self.taps.header += 1
+                self.explanation.text = "点击 Header：section \(context.indexPath.section)"
+            case .footer:
+                self.taps.footer += 1
+                self.explanation.text = "点击 Footer：section \(context.indexPath.section)"
+            case .custom(kind: LayoutLabElementKind.badge):
+                self.taps.badge += 1
+                self.explanation.text = "点击徽标：item \(context.indexPath.item)"
+            case .custom:
+                break
+            }
+        }
         collection.collectionViewLayout = adapter.makeCompositionalLayout(configuration: .init(scrollDirection: configuration.outerAxis))
         render(resetOffset: false)
     }
@@ -117,7 +152,7 @@ final class LayoutLabViewController: UIViewController {
         widthButton.setTitle(configuration.narrow ? "240 pt" : "容器自适应", for: .normal)
         widthButton.accessibilityValue = configuration.horizontal ? "高度" : "宽度"
         countButton.setTitle("\(configuration.count) 项", for: .normal)
-        sceneButton.setTitle(configuration.scene.rawValue, for: .normal)
+        sceneButton.setTitle(configuration.scene == .badges ? "Badges" : configuration.scene.rawValue, for: .normal)
         sceneButton.menu = UIMenu(title: "布局场景", children: LayoutLabConfiguration.Scene.allCases.map { scene in
             UIAction(title: scene.rawValue, subtitle: scene.title, state: scene == configuration.scene ? .on : .off) { [weak self] _ in
                 guard let self else { return }
@@ -126,6 +161,13 @@ final class LayoutLabViewController: UIViewController {
             }
         })
         explanation.text = configuration.axisDescription + "\n" + configuration.explanation
+        tapSummary.isHidden = !configuration.showsBadges
+        displaySummary.isHidden = !configuration.showsBadges
+        if !configuration.showsBadges {
+            taps = (0, 0, 0)
+            displayCounts = DemoLifecycleCounts()
+        }
+        displaySummary.show(displayCounts, includeBadge: true)
         compactWidth.isActive = configuration.narrow && !configuration.horizontal
         compactHeight.isActive = configuration.narrow && configuration.horizontal
     }
@@ -160,13 +202,28 @@ final class LayoutLabViewController: UIViewController {
             layout(in: section, configuration: configuration)
         }
         .supplementaries {
-            boundaryContent(in: section, configuration: configuration)
-            if configuration.scene == .badges {
-                SectionSupplementary(LayoutLabBadge.self, kind: LayoutLabElementKind.badge) { view, context in
-                    view.configure(item: context.indexPath.item)
-                }.onTapGesture { [weak self] context in
-                    self?.explanation.text = "点击徽标：item \(context.indexPath.item)"
+            if configuration.showsBadges {
+                SectionSupplementary(kind: configuration.headerKind, view: LayoutLabHeader.self) { view, _ in
+                    view.configure(text: "点按 Header · \(configuration.count) 项", identifier: "lab-header", isButton: true)
                 }
+                .refresh(id: configuration.count)
+                .onTapGesture(DemoSupplementaryTap.send)
+                .onAppear(DemoDisplayEvent.appeared)
+                .onDisappear(DemoDisplayEvent.disappeared)
+                SectionSupplementary(kind: configuration.footerKind, view: LayoutLabHeader.self) { view, _ in
+                    view.configure(text: "点按 Footer", identifier: "lab-footer", isButton: true)
+                }
+                .onTapGesture(DemoSupplementaryTap.send)
+                .onAppear(DemoDisplayEvent.appeared)
+                .onDisappear(DemoDisplayEvent.disappeared)
+                SectionSupplementary(kind: LayoutLabElementKind.badge, view: LayoutLabBadge.self) { view, context in
+                    view.configure(item: context.indexPath.item)
+                }
+                .onTapGesture(DemoSupplementaryTap.send)
+                .onAppear(DemoDisplayEvent.appeared)
+                .onDisappear(DemoDisplayEvent.disappeared)
+            } else {
+                boundaryContent(in: section, configuration: configuration)
             }
         }
         .decorations {
@@ -180,12 +237,19 @@ final class LayoutLabViewController: UIViewController {
         RowGroup {
             for index in 0..<configuration.count {
                 let item = configuration.item(index: index, section: section)
-                Row(index, model: item, cell: LayoutLabCell.self) { cell, item, _ in
+                let row = Row(index, model: item, cell: LayoutLabCell.self) { cell, item, _ in
                     cell.configure(item)
                     cell.accessibilityIdentifier = section == 0 ? "layout-item-\(index)" : "mixed-\(section)-\(index)"
                 }
-                .refreshID(item)
-                .refresh(when: .refreshIDChanges, action: .reconfigure(layout: .invalidate))
+                .refresh(id: item, action: .reconfigure(layout: .invalidate))
+                if configuration.showsBadges && index == 0 {
+                    // 从其他场景切入时，已经可见的首行也需要开始新一轮展示。
+                    row.variant("lifecycle")
+                        .onAppear(DemoDisplayEvent.appeared)
+                        .onDisappear(DemoDisplayEvent.disappeared)
+                } else {
+                    row
+                }
             }
         }
     }
@@ -197,7 +261,7 @@ final class LayoutLabViewController: UIViewController {
         } else {
             configuration.recipe(section: section).makeGrid()
                 .itemSupplementaries {
-                    if configuration.scene == .badges {
+                    if configuration.showsBadges {
                         ItemSupplementaryLayout(kind: LayoutLabElementKind.badge,
                             size: .init(width: .absolute(24), height: .absolute(24)), itemAnchor: .topTrailing)
                             .zIndex(2)
@@ -206,14 +270,14 @@ final class LayoutLabViewController: UIViewController {
                 .boundarySupplementaries {
                     if section == 0 {
                         BoundarySupplementaryLayout(
-                            kind: LayoutLabElementKind.title,
+                            kind: configuration.headerKind,
                             mainAxisSize: .fixed(CGFloat(configuration.titleExtent)),
                             sizingAxis: configuration.outerAxis,
                             alignment: configuration.horizontal ? .leading : .top
                         )
-                        .pinToVisibleBounds(configuration.pinHeaders)
+                        .pinToVisibleBounds(configuration.pinsHeader)
                         BoundarySupplementaryLayout(
-                            kind: LayoutLabElementKind.summary,
+                            kind: configuration.footerKind,
                             mainAxisSize: .fixed(CGFloat(configuration.summaryExtent)),
                             sizingAxis: configuration.outerAxis,
                             alignment: configuration.horizontal ? .trailing : .bottom
@@ -227,13 +291,13 @@ final class LayoutLabViewController: UIViewController {
     }
 
     @ListSectionSupplementaryBuilder<Int>
-    private func boundaryContent(in section: Int, configuration: LayoutLabConfiguration) -> [ListSectionSupplementary<Int>] {
+    private func boundaryContent(in section: Int, configuration: LayoutLabConfiguration) -> [ListSectionSupplementary<Int, UICollectionReusableView>] {
         if section == 0 && configuration.scene != .nativeList {
-            SectionSupplementary(LayoutLabHeader.self, kind: LayoutLabElementKind.title) { view, _ in
+            SectionSupplementary(kind: configuration.headerKind, view: LayoutLabHeader.self) { view, _ in
                 view.configure(text: "lab.title · \(configuration.count)", identifier: "lab-title")
             }
-            .refreshID(configuration.count)
-            SectionSupplementary(LayoutLabHeader.self, kind: LayoutLabElementKind.summary) { view, _ in
+            .refresh(id: configuration.count)
+            SectionSupplementary(kind: configuration.footerKind, view: LayoutLabHeader.self) { view, _ in
                 view.configure(text: "lab.summary", identifier: "lab-summary")
             }
         }

@@ -11,7 +11,7 @@ adapter.apply {
             Row(model: user, cell: UserCell.self) { cell, user, _ in
                 cell.configure(with: user)
             }
-            .refreshID(user.version)
+            .refresh(id: user.version)
         }
     }
 }
@@ -119,7 +119,7 @@ func render(users: [User]) {
                 Row(model: user, cell: UserCell.self) { cell, user, _ in
                     cell.configure(with: user)
                 }
-                .refreshID(user.version)
+                .refresh(id: user.version)
                 .onSelect { user, _ in openProfile(user) }
             }
         } layout: {
@@ -131,7 +131,7 @@ func render(users: [User]) {
                 )
             }
         } supplementaries: {
-            SectionSupplementary(UsersHeaderView.self, kind: title) { view, _ in
+            SectionSupplementary(kind: title, view: UsersHeaderView.self) { view, _ in
                 view.titleLabel.text = "Users"
             }
         }
@@ -139,15 +139,37 @@ func render(users: [User]) {
 }
 ```
 
-`ForEach` 会把自己的 ID 传给内部 `Row`，因此上例不需要在 `Row` 上重复写 `id`。
+`ForEach` 在两种列表中都支持通过键路径或闭包提供 ID。`Row` 和 `TableRow` 省略 ID 时，`Identifiable` 模型优先使用 `model.id`，其余模型继承外层 `ForEach` 的 ID。行显式指定的 ID 始终优先。
 
-Collection 附属视图的 `kind:` 与布局中的边界元素或 item 徽章对应。同一 Section、同一业务 kind 和视图类型默认复用内容身份。用 `.refreshID(...)` 更新同一份内容；需要替换同一 kind 的业务对象时才传 `elementID:`。这也适用于可独立组合的 `Supplementary` 和自定义 `ProviderSupplementary`。旧的 `id:` 可迁移为 `elementID:`，固定的占位 ID 可以直接省略。
+Collection 附属视图的 `kind:` 与布局中的边界元素或 item 徽章对应。同一 Section、同一业务 kind 和视图类型默认复用内容身份。同一对象的内容变化用 `.refresh(id: ...)` 声明。需要区分同一 kind 下的不同对象时，把业务 ID 放在第一位，例如 `SectionSupplementary(account.id, kind: title, view: UsersHeaderView.self)`。这也适用于可独立组合的 `Supplementary` 和自定义 `ProviderSupplementary`。固定的占位 ID 可以直接省略。
 
-如果公共属性或函数需要写出省略 ID 后的返回类型，可使用 `Supplementary<DefaultSupplementaryID, BadgeView>` 或 `ProviderSupplementary<DefaultSupplementaryID>`。已有的 `DefaultCollectionSupplementaryID` 类型名仍然可用。
+如果公共属性或函数需要写出省略 ID 后的返回类型，可使用 `Supplementary<DefaultSupplementaryID, BadgeView>` 或 `ProviderSupplementary<DefaultSupplementaryID, BadgeView>`。
+
+### 附属视图的业务 ID
+
+`TableHeader`、`TableFooter`、`SectionSupplementary` 和 `Supplementary` 与 Row 使用相同的模型 ID 写法。
+提供 `model:` 后，配置闭包依次接收视图、模型和上下文。下面的 `account` 遵守 `Identifiable`。
+
+```swift
+TableHeader(model: account, view: ProfileHeaderView.self) { view, account, _ in
+    view.configure(account)
+}
+.refresh(id: account.version)
+
+SectionSupplementary(model: account, id: \.id, kind: "title", view: UsersHeaderView.self) { view, account, _ in
+    view.titleLabel.text = account.name
+}
+```
+
+可将 `id: \.id` 换成 `id: { $0.id }`，或直接写 `TableFooter(account.id, model: account, view: FooterView.self)`。
+未传模型时，可显式提供业务 ID，也可省略以沿用默认身份。`ProviderSupplementary` 与 `ProviderRow` 一样直接接收业务 ID，例如 `ProviderSupplementary(account.id, kind: "badge", view: BadgeView.self)`。
+业务 ID 可从 `context.itemID` 或 `context.item(as:)` 获取。`.refresh(id:)` 只设置内容版本。
 
 ### Section 组合方式
 
-保留上面的多闭包写法，也可以用对称的链式入口组织同一份 Section：
+`ListSection` 和 `TableSection` 都支持初始化器的 `rows:`、`layout:`、`supplementaries:` 闭包，也可以链式调用 `.layout { … }` 和 `.supplementaries { … }`。两端都从 `section.layout` 读取布局。省略布局、使用空块、条件未命中或返回可选空值时，各自使用默认布局。
+
+以下示例为 Collection 添加布局、附属视图和装饰。装饰和大纲是 Collection 专属功能。
 
 ```swift
 let titleKind = "title"
@@ -167,7 +189,7 @@ let section = ListSection(0) {
 }
 .supplementaries {
     SectionSupplementary(
-        UICollectionReusableView.self, kind: titleKind
+        kind: titleKind, view: UICollectionReusableView.self
     ) { view, _ in
         view.accessibilityLabel = "Messages"
     }
@@ -178,12 +200,12 @@ let section = ListSection(0) {
 ```
 
 - `.layout { }` 替换完整布局；`.supplementaries { }`、`.decorations { }` 替换对应集合。
-- `.addingSupplementaries { }`、`.addingDecorations { }` 按顺序追加；重复 kind 仍会诊断，不静默覆盖。
-- 空的集合设置清空集合，空的追加保留集合；内容改变不改写显式布局，缺失必需绑定仍会诊断。
+- 多个附属视图在同一个 `.supplementaries { … }` 闭包中按顺序声明，可以混用单个值、数组、条件和循环。重复 kind 会触发诊断。
+- 空的集合设置会清空集合。Collection 可用 `.addingDecorations { … }` 追加装饰注册。内容变化保留显式布局，缺失必需绑定时会触发诊断。
 - 可将 rows 提取为返回 `RowGroup` 的方法，将布局提取为值，将 header 提取为接收当前数据的方法。消息列表示例展示了这种组合。
 - `whenContentExists()` 判断对应内容／注册声明是否存在，不判断 rows 是否为空。无条件绑定时无需添加。
 
-迁移：旧的 `.addingSectionSupplementaries { }` 已移除，请改用 `.addingSupplementaries { }`。详见 [Section 组合规则](Documentation/Layout-API.md#section-的三种组合方式)。
+多次调用 `.supplementaries` 时，以最后一次的结果为准。详见 [Section 组合规则](Documentation/Layout-API.md#section-的三种组合方式)。
 
 ### 完整 View Controller 骨架
 
@@ -240,7 +262,7 @@ final class UsersViewController: UIViewController {
                     Row(model: user, cell: UserCell.self) { cell, user, _ in
                         cell.configure(with: user)
                     }
-                    .refreshID(user.version)
+                    .refresh(id: user.version)
                     .onSelect { [weak self] user, _ in
                         self?.showUser(user)
                     }
@@ -268,11 +290,11 @@ private lazy var adapter = TableListAdapter<Section>(tableView: tableView)
 func render(messages: [Message]) {
     adapter.apply {
         TableSection(.messages) {
-            TableForEach(messages, id: \.id) { message in
+            ForEach(messages, id: \.id) { message in
                 TableRow(model: message, cell: MessageCell.self) { cell, message, _ in
                     cell.configure(with: message)
                 }
-                .refreshID(message.version)
+                .refresh(id: message.version)
                 .onSelect { message, _ in
                     openMessage(message)
                 }
@@ -284,13 +306,17 @@ func render(messages: [Message]) {
 }
 ```
 
-`TableRow` 还提供原生 table 能力，例如 editing、move、swipe actions、context menu 和 accessory button 回调。
+`TableRow` 和 `Row` 的选择、移动、滑动操作、菜单、拖放及展示回调用法一致。`TableRow` 另有编辑、缩进和附件按钮回调，`Row` 另有大纲展开和动画设置。
 
 ### 自定义 Table Header / Footer
 
-系统文字标题适合简单布局；需要自定义视图时使用 header/footer builder：
+系统文字标题适合简单布局。需要自定义视图时，在同一个 `supplementaries` 闭包内声明 `TableHeader` 和 `TableFooter`，顺序不限。
 
 ```swift
+enum MessagesEvent: ListEvent {
+    case showUnread
+}
+
 TableSection(.messages) {
     makeMessageRows()
 }
@@ -300,26 +326,84 @@ TableSection(.messages) {
         .headerHeight(.estimated(48))
         .footerHeight(.fixed(44))
 }
-.header {
-    TableHeader(MessagesHeaderView.self) { view, _ in
+.supplementaries {
+    TableHeader(view: MessagesHeaderView.self) { view, _ in
         view.configure(title: "Messages", unreadCount: unreadCount)
     }
-    .refreshID(unreadCount)
-}
-.footer {
+    .refresh(id: unreadCount)
+    .onTapGesture { context in
+        context.send(MessagesEvent.showUnread)
+    }
+
     if hasMore {
-        TableFooter(LoadingFooterView.self) { view, _ in
+        TableFooter(view: LoadingFooterView.self) { view, _ in
             view.startAnimating()
         }
     }
 }
 ```
 
-页眉和页脚默认按分区、角色和视图类型确定身份。省略 `elementID` 时，两者的 `context.itemID` 都是与 Collection 共用的 `DefaultSupplementaryID` 标记。要区分两个展示元素，应比较完整的 `context.identity`；需要从回调取回业务 ID 时，显式传入 `elementID`。上例未读数发生变化时，`.refreshID(unreadCount)` 让同一页眉更新内容。若同一分区使用相同视图类型展示不同账户，且切换账户时需要替换页眉，可以写 `TableHeader(ProfileHeaderView.self, elementID: account.id)`。从旧版迁移时，固定的 `id:` 通常可以省略；有意控制替换的业务 ID 改用 `elementID:`。
+页眉和页脚默认按分区、角色和视图类型确定身份。省略 `id` 时，两者的 `context.itemID` 都是与 Collection 共用的 `DefaultSupplementaryID` 标记。要区分两个展示元素，应比较完整的 `context.identity`；需要从回调取回业务 ID 时，显式传入 `id`。上例未读数发生变化时，`.refresh(id: unreadCount)` 让同一页眉更新内容。若同一分区使用相同视图类型展示不同账户，且切换账户时需要替换页眉，可以写 `TableHeader(account.id, view: ProfileHeaderView.self)`。
 
-和 `ListSection` 一样，可以从 rows 开始，链式调用 `.layout { … }`、`.header { … }`、`.footer { … }`，也可以使用初始化器的 `layout:`、`header:`、`footer:` 闭包。两种写法可以混用；每次调用只替换对应声明。`.header {}` 或 `.footer {}` 会清除对应的自定义视图，此时仍可显示已设置的系统标题。
+`TableHeader` 和 `TableFooter` 与 Collection 附属视图一样，使用 `.onTapGesture { context in … }` 响应单击。
+Table 回调接收 `TableListContext`，Collection 回调接收 `ListContext`。两者都实现 `ListEventContext`，支持 `section(as:)`、`item(as:)`、`indexPath` 和 `send(_:)`。用 `context.supplementaryRole` 区分页眉、页脚和自定义 kind，Row 返回 `nil`。Collection 的标准页眉、页脚和业务 kind `"header"`、`"footer"` 与定向刷新使用同一套角色判断。原始 kind 保留在 `context.identity.supplementaryKind`。
 
-编译器会检查角色：`.header` 只接受 `TableHeader`，`.footer` 只接受 `TableFooter`。单独封装时，返回类型分别写作 `TableSectionHeader<SectionID>` 和 `TableSectionFooter<SectionID>`。系统标题的增删和文字变更会随 `apply` 更新；已声明自定义视图，或 UIKit 实际从外部代理取得了该角色的视图时，修改备用标题不会触发分区重载。代理返回 `nil` 时，该角色按系统标题更新。
+同一个处理函数可以直接传给 `TableHeader`、`TableFooter`、`SectionSupplementary`、`Supplementary` 和 `ProviderSupplementary`。
+
+```swift
+@MainActor
+func handleTap(_ context: any ListEventContext) {
+    switch context.supplementaryRole {
+    case .header: print("Header", context.sectionID)
+    case .footer: print("Footer", context.sectionID)
+    case .custom(let kind): print(kind, context.indexPath)
+    case nil: break
+    }
+}
+
+// 在各自的分区声明中使用
+TableHeader(view: MessagesHeaderView.self) { _, _ in }
+    .onTapGesture(handleTap)
+SectionSupplementary(kind: "badge", view: BadgeView.self) { _, _ in }
+    .onTapGesture(handleTap)
+```
+
+同一声明多次绑定时，以最后一个处理函数为准。即使设置了 `.selectionMode(.none)` 或 `.refresh(when: .never)`，单击仍使用当前回调，且不会改变 Row 选中状态。Row 的选择事件使用 `.onSelect`。省略手势声明或视图离屏时，ListKit 移除自己的手势，保留其他手势。
+
+`TableRow`、`Row`、`TableProviderRow`、`ProviderRow` 和所有附属视图通过 `ListDisplayLifecycle` 统一支持 `.onAppear` 和 `.onDisappear`。需要操作视图时，闭包的第一个参数就是声明中的具体类型。只需要位置或身份时，可以省略视图参数，也可以直接传入接收 `any ListEventContext` 的函数。
+
+```swift
+@MainActor
+func recordEnd(_ context: any ListEventContext) {
+    print(context.identity, context.indexPath)
+}
+
+Row(model: message, cell: MessageCell.self) { _, _, _ in }
+    .onAppear { context in print(context.indexPath.item) }
+    .onDisappear(recordEnd)
+
+TableHeader(view: MessagesHeaderView.self) { _, _ in }
+    .onAppear { header, context in
+        header.accessibilityLabel = "Messages, \(context.indexPath.section)"
+    }
+    .onDisappear(recordEnd)
+
+SectionSupplementary(kind: "badge", view: BadgeView.self) { _, _ in }
+    .onAppear { context in print(context.indexPath.item) }
+    .onDisappear(recordEnd)
+```
+
+每次展示独立配对。结束时沿用开始显示时的回调、身份和业务位置。仅重配可见内容不会重复触发展示事件。视图复用后再次显示会开始新一轮。Table 删除或重载分区时会主动结束旧页眉和页脚的展示，后续 UIKit 通知不会重复派发。测量和提前配置不触发展示回调。
+
+在示例的 **Admin Table** 点 **Load more** 追加较早的事件，或在 **Grid → Lifecycle** 保持 17 项。两处的 `Appear / Disappear` 都会分别统计 Header、Footer 和首行（`Row #1`），Collection 还会单独统计首个红色徽标（`Badge #1`）。Table 在顶部和底部展示同一份统计。滚动到底部时，首行的消失次数加 1。回到顶部时，首行的出现次数加 1。
+
+单独封装时，Table 页眉和页脚都返回 `TableSectionSupplementary<SectionID, View>`。Collection 使用 `ListSectionSupplementary<SectionID, View>`。构建器能组合不同视图类型。手动组成异构数组时，可在绑定回调后调用 `.eraseViewType()`。
+
+`.supplementaries { … }` 替换整个集合，`.supplementaries {}` 清除全部自定义视图并保留系统标题。Table 每个分区最多有一个页眉和一个页脚。重复角色会触发 `.duplicateSupplementaryKind` 诊断。
+
+两端都能通过 `section.header`、`section.footer` 读取首个匹配角色的声明，也能通过 `section.supplementaries` 按声明顺序读取全部内容。Collection 识别 UIKit 标准页眉、页脚以及业务 kind `"header"` 和 `"footer"`，几何位置仍由布局指定。
+
+系统标题的增删和文字变更会随 `apply` 更新；已声明自定义视图，或 UIKit 实际从外部代理取得了该角色的视图时，修改备用标题不会触发分区重载。代理返回 `nil` 时，该角色按系统标题更新。
 
 `TableLayout` 作用于当前 Section。`.rowHeight(.estimated(64))` 让每行先按 64 点估算，再根据各自的内容测量实际高度。自定义视图和系统标题都使用分区的页眉、页脚规则；上例在 `hasMore == false` 时不会因为 `.footerHeight(.fixed(44))` 而预留 44 点。
 
@@ -354,11 +438,11 @@ TableSection(0) {
 }
 ```
 
-闭包收到的是该行实际使用的 ID。上例显式传入 `ChatRowID.message(message.id)`，所以即使 `Message` 遵守 `Identifiable`，也可以用 `typed(ChatRowID.self)` 匹配消息。直接写 `TableRow(model:cell:)` 时，`Identifiable` 模型优先使用 `model.id`；使用继承 ID 的初始化器时才取外层 `TableForEach` 的 ID。
+闭包收到的是该行实际使用的 ID。上例显式传入 `ChatRowID.message(message.id)`，所以即使 `Message` 遵守 `Identifiable`，也可以用 `typed(ChatRowID.self)` 匹配消息。直接写 `TableRow(model:cell:)` 时，`Identifiable` 模型优先使用 `model.id`；使用继承 ID 的初始化器时才取外层 `ForEach` 的 ID。
 
-每次执行 `apply` 或 `reloadAll`，adapter 都为每行求值一次，实际高度与估算高度共用该结果。行高闭包中同步发起的 `apply` 按当前更新策略入队。统一规则和闭包可以互相替换，最后一次 `rowHeight` 调用生效。
+每次执行 `apply` 或 `refresh(.all)`，adapter 都为每行求值一次，实际高度与估算高度共用该结果。行高闭包中同步发起的 `apply` 按当前更新策略入队。统一规则和闭包可以互相替换，最后一次 `rowHeight` 调用生效。
 
-实际行高与估算行高分别按「分区的 `rowHeight` → 外部 delegate 对应方法 → UITableView 对应属性」解析。页眉、页脚仅在声明了相应视图或标题时使用分区高度，其他情况沿用 delegate 和表格默认值。再次 `apply` 改变已有内容的高度规则时，adapter 会重新测量布局，即使内容的 `refreshID` 相同。
+实际行高与估算行高分别按「分区的 `rowHeight` → 外部 delegate 对应方法 → UITableView 对应属性」解析。页眉、页脚仅在声明了相应视图或标题时使用分区高度，其他情况沿用 delegate 和表格默认值。再次 `apply` 改变已有内容的高度规则时，adapter 会重新测量布局，即使内容的 `refreshRule.id` 相同。
 
 **从旧版高度 API 迁移**
 
@@ -373,14 +457,14 @@ TableSection(0) {
 
 `rowHeight` 闭包必须为每个 ID 返回一个 `TableHeight`。如果原来只有个别行声明高度，其余行依赖 delegate 或表格默认值，应省略该分区的 `rowHeight`，在 delegate 的 `heightForRowAt` 和 `estimatedHeightForRowAt` 中处理例外行，并让其余行沿用原有计算或返回对应的 `UITableView` 默认值。
 
-### Collection 上下文菜单
+### Table 和 Collection 行菜单
 
 演示入口：**Room Toolkit → 右上角 More Actions → Context Menu APIs**。
 页面提供原卡片高亮和内容预览两种模式，并显示触发坐标、configuration 标识、
 高亮／收起预览、显示／结束及动画完成日志。点击内容预览可验证 commit，
 选择 Record Action 可对比菜单操作与预览提交；Clear Log 清空日志但不重置菜单编号。
 
-Collection Row 可以获取触发位置、当前菜单配置以及显示、结束和预览提交回调：
+`TableRow` 和 `Row` 都可以获取触发位置、当前菜单配置以及显示、结束和预览提交回调。`point` 使用所属列表视图的坐标系。
 
 ```swift
 Row(model: message, id: \.id, cell: MessageCell.self) { cell, message, _ in
@@ -432,16 +516,19 @@ Row(model: message, id: \.id, cell: MessageCell.self) { cell, message, _ in
 重复设置同一种回调时以后一次为准；调用 `contextMenuPreview` 会同时替换两个预览提供者，
 仅设置 `dismissal` 时会清除原有 highlighting。所有闭包均在主线程执行。
 
-**系统版本：** ListKit 最低要求仍为 iOS 15。原生单项配置、高亮和收起预览代理方法从
-iOS 13.0 引入、iOS 16.0 弃用；显示与结束通知从 iOS 13.2 引入。adapter 在 iOS 16+
-使用新的多项配置及逐项预览入口，Row DSL 跨版本保持一致，无需由调用方分支选择。
+Table 先向行请求菜单和预览，得到 `nil` 时再查询 `tableDelegate`。显示、结束和提交事件先通知行，再转发给 `tableDelegate`。
 
-**转发顺序：** iOS 15 配置请求依次查询 Row、原生旧代理；iOS 16+ 依次查询
-`contextMenuForItems`、首个目标 Row、原生代理。DSL provider 返回 `nil` 时继续查询下一级。
-原生代理实现新版回调时，其返回值（包括 `nil`）直接生效；仅在未实现对应新版回调时，
-才回退旧版回调。菜单配置返回 `nil` 阻止菜单交互，预览返回 `nil` 交由系统处理。
-空白区域没有 Row，仅查询多项 provider 和原生新代理。预览先查询匹配 Row，
-未提供预览时按上述规则查询原生代理。
+**Collection 菜单代理迁移**
+
+Row 的菜单声明在各系统上写法一致。使用 `collectionDelegate` 时，按以下顺序查询配置。
+
+- iOS 15 依次查询 Row 和 UIKit 单项配置代理。
+- iOS 16 及以上依次查询 `contextMenuForRows`、首个目标 Row 和 UIKit 多项配置代理。空白区域跳过 Row。
+
+配置提供者返回 `nil` 时继续查询下一级。预览先查询对应 Row，再查询该系统的原生预览代理。
+从 iOS 16 开始，单行菜单也使用 `contextMenuConfigurationForItemsAt`、`highlightPreviewForItemAt` 和
+`dismissalPreviewForItemAt`。未实现这些方法时不会回退到旧单项代理。最终配置为 `nil` 时不显示菜单，最终预览为 `nil` 时由系统处理。
+
 显示、结束和 commit 通知先调用 Row，再调用 `collectionDelegate`。多项菜单的逐项预览
 各自分发，生命周期和 commit 仅通知首个目标 Row。
 
@@ -483,7 +570,11 @@ TableRow(model: message, id: \.id, cell: MessageCell.self) { cell, message, _ in
 }
 ```
 
-启用 reordering 时，调用方仍需切换 table view 的 editing 状态：
+`TableRow` 和 `Row` 都使用 `.onMove` 接收排序结果。可用 `.moveTarget { source, proposed in … }` 调整目标位置，`source` 始终是开始移动时的位置。省略该修饰符时先询问原生代理，再使用系统建议位置。业务数据顺序应在 `.onMove` 中同步更新。
+
+Collection 只调用 iOS 15 起的 `collectionView(_:targetIndexPathForMoveOfItemFromOriginalIndexPath:atCurrentIndexPath:toProposedIndexPath:)`。仅实现旧版移动代理的页面需要迁移到此方法或使用 `.moveTarget`。
+
+Table 使用 UIKit 原生排序。单独声明 `.onMove` 就能让这一行参与编辑模式下的排序，无需声明删除操作。由页面切换编辑模式。
 
 ```swift
 tableView.setEditing(true, animated: true)
@@ -497,21 +588,24 @@ tableView.setEditing(true, animated: true)
 sectionID + rowID + Cell.self + variant
 ```
 
-`refreshID` 不参与 identity。它只表示“同一个 Row 的内容版本”，因此内容变化不会被误判成删除再插入：
+`refreshRule.id` 不参与 identity。它只表示“同一个 Row 的内容版本”，因此内容变化不会被误判成删除再插入：
 
 ```swift
 Row(model: user, id: \.id, cell: UserCell.self) { cell, user, _ in
     cell.configure(with: user)
 }
-.refreshID(user.profileVersion)
-.refresh(when: .refreshIDChanges)
+.refresh(id: user.profileVersion)
 ```
 
 同一个 row ID 切换 cell 类型时，`Cell.self` 的变化会自然产生 delete + insert。需要用同一个 cell 类型表达多个展示分支时，可以用 `.variant(...)` 显式区分。
 
+页眉、页脚和 Collection 附属视图也支持 `.variant(...)`。`identity.variant` 只保存显式变体，
+`identity.supplementaryKind` 保存业务 kind 或 Table 的 `"header"`、`"footer"` 角色。
+同一分区内改变展示变体会替换附属视图并重载所属分区。仅更新内容时使用 `.refresh(id:)`。
+
 ### Row ID 的几种写法
 
-在 `ForEach` 内，Row 默认继承外层 ID，这是最常用的列表写法：
+在 `ForEach` 内，未遵守 `Identifiable` 的模型可以继承外层 ID。
 
 ```swift
 ForEach(users, id: \.userID) { user in
@@ -603,36 +697,64 @@ Row(model: user, id: \.userID, cell: UserCell.self) { cell, user, _ in
 
 ### 刷新决策
 
-ListKit 将 Row 刷新拆成彼此正交的 trigger、scope、action 和 layout：
+Row、页眉、页脚和徽标共用 `ListRefreshRule`，支持传入完整规则或逐项设置。
 
 | 层级 | 负责内容 | 选择方式 |
 | --- | --- | --- |
-| Trigger | 何时因一次 `apply` 刷新 kept identity | `ListRefreshTrigger` |
-| Action | 保留 Cell 重配，还是进入完整 reload/configuration 路径 | `ListRowRefreshAction` |
-| Layout | 重配后是否由 ListKit 主动重新测量 | `.reconfigure(layout:)` |
-| Scope | 通过 snapshot 刷新全部匹配项，还是只直接刷新当前可见项 | `.allMatching / .visible` |
+| `id` | 同一展示身份下的内容版本 | `Hashable & Sendable`，可为 `nil` |
+| `when` | 何时因一次 `apply` 刷新已有内容 | `ListRefreshTrigger` |
+| `scope` | 刷新全部匹配项或仅刷新可见项 | `.allMatching`、`.visible` |
+| `action` | 重配内容或重载 | `ListRefreshAction` |
+| `layout` | 重配后是否由 ListKit 主动重新测量 | `.reconfigure(layout:)` |
 | 结构 | Cell 类型、`presentationID`、`variant` 或列表结构变化 | 重新 `apply`，由 diffable 执行 delete + insert |
 
-#### Refresh Trigger
+#### 刷新条件
 
-| Trigger | 行为 |
+| `when` | 行为 |
 | --- | --- |
-| `.automatic` | 未设置 `refreshID` 时每次 apply 刷新，设置后仅在值变化时刷新。 |
-| `.refreshIDChanges` | Row的默认策略。仅当新旧 `refreshID` 不相等时刷新。`nil ↔ value` 也属于变化。 |
+| `.automatic` | 未设置 `refreshRule.id` 时每次 apply 刷新，设置后仅在值变化时刷新。 |
+| `.idChanges` | Row 和附属视图的默认策略。仅当新旧 `refreshRule.id` 不相等时刷新。`nil ↔ value` 也属于变化。 |
 | `.everyApply` | identity 保持不变时每次 apply 都刷新。 |
 | `.never` | identity 不变时不主动刷新。 |
 
-`refreshID` 独立于 presentation identity。Row默认使用
-`.refreshIDChanges + .allMatching + .reconfigure(layout: .none)`。调用 `.refresh(when:)` 时省略
-`scope` 也会使用 `.allMatching`，与主动刷新 API 一致。
+通过 `.refresh(id: version)` 设置内容版本，也可以同时指定触发条件、范围和动作。
+`Row`、`ProviderRow`、`TableRow`、`TableProviderRow` 及所有附属视图均支持以下两种用法。
+
+```swift
+row.refresh(id: version, scope: .visible)
+header.refresh(id: version, when: .automatic, scope: .visible, action: .reload)
+```
+
+`refreshRule.id` 独立于 presentation identity。Row 和附属视图默认使用
+`.idChanges + .allMatching + .reconfigure(layout: .none)`。规则和修饰符都使用 `id`、`when`、`scope`、`action`。
+链式调用只修改传入的字段。省略 `id` 会保留已有版本，传入 `id: nil` 可清除版本。`.refresh(rule)` 会替换整条规则，包括版本。
+
+```swift
+let rule = ListRefreshRule(id: version, when: .automatic, scope: .visible, action: .reload)
+let configured = row.refresh(rule)
+// 从默认规则开始，以下链式调用得到相同结果。
+let chained = row.refresh(id: version).refresh(scope: .visible).refresh(action: .reload).refresh(when: .automatic)
+```
 
 ListKit 对满足触发条件且身份保持不变的条目调用 `NSDiffableDataSourceSnapshot.reconfigureItems(_:)`，
 再由 `UICollectionViewDiffableDataSource` 或 `UITableViewDiffableDataSource` 提交快照。
 UIKit 可在重配后更新自适应行高。`layout: .none` 表示 ListKit 不额外使整份布局失效。
 
-同一 ID 未设置 `refreshID` 或版本不变时，重复 `apply` 只更新条目描述，不请求重配。
-要让已显示的 Cell 反映新 model，请传入能反映内容变化的 `refreshID`，或主动调用 `reconfigureRows`。
+同一 ID 未设置 `refreshRule.id` 或版本不变时，重复 `apply` 只更新条目描述，不请求重配。
+要让已显示的 Cell 反映新 model，请传入能反映内容变化的 `refreshRule.id`，或主动调用 `adapter.refresh(.row(id))`。
 需要每次提交都刷新时显式选择 `.everyApply`。
+
+对于 `TableHeader`、`TableFooter` 和 Collection 附属视图，动态标题可用 `.refresh(id: title)` 声明内容变化。
+
+| 附属视图动作 | `.allMatching`（默认） | `.visible` |
+| --- | --- | --- |
+| `.reconfigure(layout: .none)` | 重配可见实例。已提前配置的屏幕外实例在显示前重配。 | 只重配可见实例。 |
+| `.reconfigure(layout: .invalidate)` | 匹配项在屏幕外也请求重测布局。 | 仅命中可见实例时请求重测。 |
+| `.reload` | 重载所有命中分区，包括其中的 Row。 | 只重载提交时目标附属视图可见的分区。 |
+
+两种范围都会提交最新描述。新出队的视图使用最新配置，无需提前创建屏幕外视图。
+`ProviderSupplementary` 可通过 `configureVisibleView:` 原地更新可见视图。省略该闭包时跳过原地重配，需要重新调用提供者时使用 `.reload`。
+它也支持 `.onAppear`、`.onDisappear` 和 `.onTapGesture`，包装为 `SectionSupplementary` 后保留这些回调。
 
 Row 在 `.allMatching` 范围内重配和重载时使用 `snapshotAnimation`。显式选择 `.visible` 时，重配直接配置当前可见 Cell，
 重载仍通过快照的 `reloadItems` 提交可见条目，两者使用 `contentAnimation`。
@@ -642,9 +764,9 @@ Row 在 `.allMatching` 范围内重配和重载时使用 `snapshotAnimation`。�
 Row(model: message, cell: MessageCell.self) { cell, message, _ in
     cell.configure(message)
 }
-.refreshID(message.version)
 .refresh(
-    when: .refreshIDChanges,
+    id: message.version,
+    when: .idChanges,
     scope: .allMatching,
     action: .reconfigure(layout: .invalidate)
 )
@@ -657,45 +779,84 @@ ProviderRow(legacyID, presentationID: legacyPresentationID, register: { collecti
 .refresh(when: .everyApply, scope: .allMatching, action: .reload)
 ```
 
-`reload` 请求 `reloadItems` 和完整 provider/configuration 路径，但 UIKit 不保证最终 Cell
+Row 的 `.reload` 请求 `reloadItems` 和完整 provider/configuration 路径，但 UIKit 不保证最终 Cell
 对象地址一定变化。Cell 类型或展示变体变化不是 reload；必须改变 presentation identity 并
-重新 `apply`。`ProviderRow` 改变 Cell 类型时也必须同步改变 `presentationID`。
+重新 `apply`。使用自定义 `presentationID` 时，更换 Cell 类型也要更换该标识。
+
+`ProviderRow<ID, Cell>` 和 `TableProviderRow<ID, Cell>` 分别是 `Row<ID, Void, Cell>` 和 `TableRow<ID, Void, Cell>` 的类型别名。两者都支持普通行的交互修饰符。自定义出队时由 `cellProvider` 配置新 Cell，`.visible` 原地重配时调用 `configureVisibleCell`。省略后者时默认不修改可见内容。
+
+```swift
+TableProviderRow(message.id, cell: MessageCell.self) { table, path, _ in
+    let cell = table.lk.dequeue(MessageCell.self, for: path)
+    cell.configure(with: message)
+    return cell
+} configureVisibleCell: { cell, _ in
+    cell.configure(with: message)
+}
+.onSelect { context in print(context.itemID) }
+```
 
 请保证同一 section 内的 Row ID 唯一，debug diagnostics 会报告重复身份。
 
 `apply` 不再提供会覆盖节点声明的全局 refresh strategy。普通 `apply` 遵循每个节点的规则；
-`.reloadData` 用新描述树执行全量 reload-data 提交；`reloadAll()` 刷新已经提交的描述树；
-`reconfigureRows`、`reloadRows` 和 `reloadSections` 用于主动定向刷新。
+`.reloadData` 用新描述树执行全量 reload-data 提交；`refresh(.all)` 刷新已经提交的描述树；
+`refresh` 支持整表、分区、分区索引、Row 和附属视图。
 
 ### 主动刷新层级
 
-身份、`refreshID` 和规则都没有变化，但外部环境发生变化时，可以直接按所需粒度刷新：
-
-| API | 行为 |
-| --- | --- |
-| `reconfigureRows(forRowID:in:scope:layout:)` | 保留 Cell 并重新配置；仅在 `layout: .invalidate` 时主动重测量。 |
-| `reloadRows(forRowID:in:scope:)` | 两种 scope 都使用 snapshot `reloadItems`；`.visible` 只把当前可见匹配 identity 放入 snapshot，并使用 `contentAnimation`。 |
-| `reloadSections(_:)` | 通过 diffable `reloadSections` 刷新整个 section，包括 Row 和 header/footer/supplementary。 |
-| `reloadAll()` | 基于当前已提交状态强刷全部内容、section 附属视图、索引标题和布局。 |
-
-Row API 接受 row ID，不要求调用方构造 ListKit 内部的复合 identity；批量刷新使用
-`forRowIDs:`。省略 section 时，同一 row ID 在所有 section 中的匹配项都会刷新：
+Table 和 Collection 都支持 `refresh(_:in:scope:action:transaction:transition:)`。它使用最近提交的配置闭包，
+忽略节点的 `refreshRule.id` 和触发条件（包括 `.never`）。如果闭包捕获的是旧值，请先用 `apply` 提交新描述。
 
 ```swift
-adapter.reconfigureRows(forRowID: userID, in: .users)
-adapter.reconfigureRows(
-    forRowID: expandingMessageID,
+adapter.refresh(.all)
+adapter.refresh(.section(sectionID))
+adapter.refresh(sectionIDs.map(ListRefreshTarget.section))
+adapter.refresh(.sectionIndexTitles)
+adapter.refresh(.row(userID), in: .users)
+adapter.refresh(.header, in: .messages)
+adapter.refresh(.footer(summaryID), scope: .visible)
+let result = await adapter.refresh(
+    [.row(messageID), .header, .footer],
     in: .messages,
-    scope: .visible,
-    layout: .invalidate
+    action: .reconfigure(layout: .invalidate),
+    transaction: .disabled
 )
-adapter.reloadRows(forRowIDs: changedMessageIDs, in: .messages, scope: .allMatching)
-adapter.reloadSections([.profile, .settings])
 ```
 
-同步返回值表示请求已提交或零匹配已完成；需要最终 matched/visible/reloaded 数量和
-`.completed`、`.superseded`、`.cancelledBeforeCommit` 状态时，使用 completion 或 async 重载。
-空输入和最终零匹配的 completion 也会在下一次 MainActor turn 恰好调用一次。
+| 目标 | 匹配方式 |
+| --- | --- |
+| `.all` | 重载当前已提交的列表，保留快照和展开状态。指定 `in:` 或 `scope: .visible` 时只重载匹配的分区。 |
+| `.section(id)` | 按分区 ID 重载整个分区，包括 Row、Header 和 Footer。 |
+| `.sectionIndexTitles` | 单独刷新整份分区索引，保留分区内容和布局。 |
+| `.row(id)` | 按 Row 业务 ID 匹配所有展示变体。 |
+| `.header`、`.footer` | 匹配 Table 自定义页眉、页脚和 Collection 的标准页眉、页脚，也识别业务 kind `"header"`、`"footer"`。 |
+| `.header(id)`、`.footer(id)` | 同时限定角色和元素 ID。 |
+| `.supplementary(kind: "summary")` | 按 Collection 的业务 kind 匹配自定义边界视图或徽标。用 `.supplementary(id, kind: "summary")` 限定元素 ID。 |
+| `.supplementary(kind: "badge", forRowID: id)` | 按所属 Row 的业务 ID 匹配条目徽标，重排后仍跟随该行，不匹配分区边界视图。 |
+
+定向目标的第一个位置参数是业务 ID，可以直接传入 `context.itemID`。例如，`.header(accountID)` 匹配 `TableHeader(accountID, view: ProfileHeaderView.self)`。
+节点上的 `.refresh(id: version)` 只控制内容版本。
+
+省略 `in:` 时跨分区查找。Row 和附属视图默认 `.allMatching` 配合 `.reconfigure(layout: .none)`，不主动重测布局。
+`.visible` 只匹配执行时可见的目标。`.reload` 用于 Row 时重载条目，用于附属视图时重载整个所属分区。
+同一分区只重载一次，覆盖该区的逐项操作。Table 系统标题和外部代理提供的视图可用 `refresh(.section(sectionID))` 更新。
+
+`.sectionIndexTitles` 是列表级目标，忽略 `in:`、`scope` 和 `action`。Table 重新向数据源查询标题。
+Collection 更新绑定的 `CollectionSectionIndexView`，使用系统索引时更新标题到条目的定位映射。
+分区重载和整表刷新已包含索引更新，同批显式请求不会重复执行。
+单独刷新索引计为一个匹配目标，内容刷新指标保持为零。
+
+批量重载多行可用 `adapter.refresh(ids.map(ListRefreshTarget.row), action: .reload)`。
+`action` 只影响 Row 和附属视图。分区始终整体重载，即使只匹配可见分区，也会刷新其中的全部内容。
+`.all` 在未限定分区且使用默认范围时执行一次整表刷新，覆盖同批其他目标，完成后计为一个匹配目标。
+只有整表刷新使用 `transition`，默认值为 `.opacity`。
+
+主动刷新返回 `.submitted` 时，匹配数和刷新指标均为零。通过 completion 或 async 读取最终 `ListRefreshSummary`。
+`.all` 整表重载只统计完成时的可见内容更新，不计入节点 `when` 条件对应的逐项动作。
+整表刷新的结构统计和诊断信息仍可从 `lastApplySummary` 获取。
+`requestedTargetCount` 统计去重后的请求目标，`matchedTargetCount` 统计命中的独立展示身份或分区。
+多个目标可能命中同一身份，同一个徽标声明也可能对应多个可见实例。
+`visibleReconfiguredSupplementaryCount` 只计实际重配的可见实例。空输入或零匹配的 completion 也会调用一次。
 
 ### 布局方向
 
@@ -720,7 +881,7 @@ ListKit 创建的 Compositional Layout 在切换时会重建布局对象以清�
 使用 leading/trailing 约束和方向性边距；物理 `left/right` 边距及业务内容中的显式方向不会自动交换。
 Table 会更新可见 cell 的布局并重新安装原生 accessory，刷新其缓存的方向；保留业务
 `accessoryView`、cell 实例及编辑状态。方向切换不翻译文字、不重新执行内容配置闭包；
-语言或内容改变仍使用 `apply` / `reloadAll`。
+语言或内容改变仍使用 `apply` / `refresh(.all)`。
 
 Examples 中通过 **Grid → 布局方向** 打开系统测试页，或使用启动参数 `-LayoutDirectionDemo`。
 页面使用 `UICollectionViewController`，由 UIKit 管理完整滚动区域和安全区；同一个 Collection
@@ -1028,45 +1189,48 @@ Table 在方向布局后临时切换并恢复 `automaticallyAdjustsScrollIndicat
 业务的自动调整开关、两轴边距和滚动位置。表格页也提供滚动条显示按钮，使用
 `-CustomTableIndicatorInsets` 可验证关闭自动调整并设置手动边距的场景。
 
-语言、Dynamic Type 或全局主题切换适合 `reloadAll`。先更新真正承载列表的
+语言、Dynamic Type 或全局主题切换适合 `refresh(.all)`。先更新真正承载列表的
 UIKit 环境，再触发刷新；默认使用 0.2 秒 cross-dissolve，并自动遵循 Reduce Motion：
 
 ```swift
 adapter.layoutDirection = isRTL ? .rightToLeft : .leftToRight
 
-adapter.reloadAll()
+adapter.refresh(.all)
 
 // 需要等待过渡和布局完成：
-let result = await adapter.reloadAll()
+let result = await adapter.refresh(.all)
 ```
 
-`reloadAll` 有意复用当前 diffable snapshot / outline 状态，不提交一份新的结构；内部调用
+`refresh(.all)` 有意复用当前 diffable snapshot / outline 状态，不提交一份新的结构；内部调用
 `reloadData()` 只会让 diffable data source 重新提供当前内容，不会修改 snapshot。ListKit
 会避开正在提交的 snapshot 和 `hasUncommittedUpdates`，避免丢弃拖放或重排中的占位状态。
-Table 和 Collection 中已排队的 `.reloadData` 模式 `apply` 同样会在队首等待 `hasUncommittedUpdates` 变为 `false`。它完成后，队列才会执行随后入队的 `reloadAll`。
+Table 和 Collection 中已排队的 `.reloadData` 模式 `apply` 同样会在队首等待 `hasUncommittedUpdates` 变为 `false`。它完成后，队列才会执行随后入队的 `refresh(.all)`。
 
-`reloadAll` 不会重新执行 section builder。如果旧描述树已经把本地化字符串保存成值，
+`refresh(.all)` 不会重新执行 section builder。如果旧描述树已经把本地化字符串保存成值，
 请先更新 model，再使用 `apply` 重建 sections；配置闭包在执行时动态读取语言或主题时，
-直接 `reloadAll` 即可。Table 的 `reloadAll` 会在 UIKit 重载前重新执行当前分区的行高闭包，因此环境变化也能更新已有行的高度。若不需要过渡，可显式关闭：
+直接 `refresh(.all)` 即可。Table 的 `refresh(.all)` 会在 UIKit 重载前重新执行当前分区的行高闭包，因此环境变化也能更新已有行的高度。若不需要过渡，可显式关闭：
 
 ```swift
-adapter.reloadAll(transaction: .disabled, transition: .identity)
+adapter.refresh(.all, transaction: .disabled, transition: .identity)
 ```
 
 ### 内容过渡
 
-同一个 identity 的可见 Cell 可以在重配时加入轻量淡入淡出：
+Row、页眉、页脚和 Collection 附属视图都可以用 `.contentTransition(.opacity)` 设置可见内容重配时的淡入淡出。
+使用 `scope: .visible` 并启用 `contentAnimation` 后，`apply` 在内容版本变化时执行过渡，主动刷新则直接执行过渡。
+默认 `.identity` 不添加动画。
 
 ```swift
 Row(model: score, id: \.playerID, cell: ScoreCell.self) { cell, score, _ in
     cell.configure(with: score)
 }
-.refreshID(score.version)
-.refresh(when: .refreshIDChanges, scope: .visible)
+.refresh(id: score.version, scope: .visible)
 .contentTransition(.opacity(duration: 0.18))
 ```
 
 ## 条件内容与视图状态
+
+`ListStateRow.empty`、`.loading` 和 `.failure` 在两种列表中共用。传入 `UITableViewCell` 子类得到 `TableRow`，传入 `UICollectionViewCell` 子类得到 `Row`。它们的 ID 分别是 `ListStateRowKind.empty`、`.loading` 和 `.failure`，支持普通行的刷新和交互修饰符。
 
 Result builder 支持 `if`、`if let`、`switch` 和数组表达式。视图状态仍由调用方管理，ListKit 只负责描述当前应该显示什么：
 
@@ -1136,7 +1300,7 @@ ListSection(.gifts) {
 
 Section 默认使用 `.automatic`：声明了 `.onSelect(...)`、`.onDeselect(...)`、`.selected(...)`、`.onSelectionChange(...)`、`.selectionFollowsFocus()` 或 outline disclosure 的 Row 自动参与 section 内单选，纯展示 Row 不会进入选中态；外部 UIKit delegate 声明选择回调时也会自动启用。显式 `.selectionMode(.single)` 会让 section 内所有未禁用 Row 可选；多选使用 `.selectionMode(.multiple)`，系统多选手势需再声明 `.multipleSelectionInteraction()`；`.selectionMode(.none)` 会关闭选择及其回调。`.onHighlightChange(...)` 可以单独使用，包括在 `.selectionDisabled()` 的 Row 上；键盘、鼠标和 tvOS 风格交互还可以组合 `.focusable()` 与 `.onPrimaryAction(...)`。
 
-`Row.onPrimaryAction(...)` 和 `TableRow.onPrimaryAction(...)` 要求 iOS 16.0 / tvOS 16.0；`CollectionListAdapter.contextMenuForItems(...)` 要求 iOS 16.0 / tvOS 17.0。部署目标为 iOS 15 时，调用这些 API 需要放在 `if #available(iOS 16.0, *)` 分支中。
+`Row.onPrimaryAction(...)` 和 `TableRow.onPrimaryAction(...)` 要求 iOS 16.0 / tvOS 16.0；`CollectionListAdapter.contextMenuForRows(...)` 要求 iOS 16.0 / tvOS 17.0。部署目标为 iOS 15 时，调用这些 API 需要放在 `if #available(iOS 16.0, *)` 分支中。
 
 Collection 按当前行判断 primary action 能力，未配置动作的行不会因 adapter 提供动作转发而改变普通触摸多选。默认仅 Row 配置了 `.onPrimaryAction(...)` 或 `collectionDelegate` 实现了 `performPrimaryActionForItemAt` 时启用；外部代理若实现 `canPerformPrimaryActionForItemAt`，其显式判断优先。执行动作时仍先调用 Row 闭包，再转发给外部代理。已启用的 primary action 保留 UIKit 的独占选择语义。
 
@@ -1184,7 +1348,7 @@ itemMainAxisSize 控制内容主轴尺寸；轨道控制交叉尺寸；crossAxis
 
 装饰的 `SectionDecoration.kind` 是逻辑名称；`SectionDecoration.elementKind` 才是 UIKit 实际注册标识。自定义 provider 使用 `context.decorationElementKind(for:)`，手动注册入口使用 `SectionDecoration(kind:elementKind:)`。不同 Section 可以复用逻辑名称并采用不同视图类型。
 
-完整 API、默认值、Grid 规则、自定义 UIKit 接口与诊断见 [布局 API](Documentation/Layout-API.md)。[上游审查](Documentation/UIKitGridLayouts-Review.md)记录内部算法整合与 MIT 署名；[历史验证记录](Documentation/Layout-Validation.md)与[统一 Grid 验证](Documentation/Unified-Grid-Validation.md)分别记录各阶段的编译、模型和真实渲染证据。示例首页的 **Grid** 打开 [Layout Lab](Documentation/Layout-Lab.md)：切换方向、轨道、场景和容器尺寸，通过右上角 **参数 / 代码** 调整主轴尺寸、分组、轨道／行间距、组间距覆盖与对齐，并查看当前配置实时生成的布局代码。单元格显示实际宽高；支持增加内容观察 self-sizing，以及 Cards、Tags、Banner、Measured badges、Centered、2×3、Mixed sections 与 Native list 场景。
+完整 API、默认值、Grid 规则、自定义 UIKit 接口与诊断见 [布局 API](Documentation/Layout-API.md)。[上游审查](Documentation/UIKitGridLayouts-Review.md)记录内部算法整合与 MIT 署名；[历史验证记录](Documentation/Layout-Validation.md)与[统一 Grid 验证](Documentation/Unified-Grid-Validation.md)分别记录各阶段的编译、模型和真实渲染证据。示例首页的 **Grid** 打开 [Layout Lab](Documentation/Layout-Lab.md)：切换方向、轨道、场景和容器尺寸，通过右上角 **参数 / 代码** 调整主轴尺寸、分组、轨道／行间距、组间距覆盖与对齐，并查看当前配置实时生成的布局代码。单元格显示实际宽高；支持增加内容观察 self-sizing，以及 Cards、Tags、Banner、Measured badges、Lifecycle、Centered、2×3、Mixed sections 与 Native list 场景。
 
 ## 事件
 
@@ -1244,7 +1408,7 @@ Row(model: user, id: \.id, cell: UserCell.self) { cell, user, _ in
 })
 ```
 
-展示和预取事件也可以直接拿到强类型 model：
+展示事件可以读取 Cell 和上下文，预取事件还可以接收强类型模型。
 
 ```swift
 Row(model: user, id: \.id, cell: UserCell.self) { cell, user, _ in
@@ -1265,18 +1429,20 @@ Row(model: user, id: \.id, cell: UserCell.self) { cell, user, _ in
 }
 ```
 
-`ListContext.identity` / `itemID` 是稳定身份；`indexPath` 只表示事件发生时的位置。跨刷新逻辑应优先保存 identity，而不是 index path。
+两端的适配器也支持 `.onPrefetch { contexts in … }` 和 `.onCancelPrefetch { contexts in … }`。每次请求先触发各行回调，再按请求顺序将有效行的上下文数组交给适配器。
+
+两种上下文都遵守 `ListEventContext`。跨刷新定位时保存 `identity`，`indexPath` 只表示事件发生时的位置。`isMeasuring` 仅在 Collection 离屏测量时为 `true`。
 
 ## 实时列表查询与定向刷新
 
-Adapter 保存的是当前已经提交的描述树，因此调用方不需要额外维护一套 sections 来查询位置：
+两端都用 `rowCount(in:)` 按分区 ID 查询行数，用 `rowCount(at:)` 按分区下标查询。分区不存在时都返回 0。行数按声明统计，包含 Collection 大纲中折叠的子行。`scrollToLastRow(in:at:animated:)` 使用当前快照，省略分区时滚动到全列表末行，找不到目标时返回 `false`。
 
 ```swift
-let count = adapter.itemCount(in: .messages)
+let count = adapter.rowCount(in: .messages)
 let indexPaths = adapter.indexPaths(forRowID: messageID, in: .messages)
 
 if let indexPath = indexPaths.first,
-   let identity = adapter.itemIdentity(at: indexPath) {
+   let identity = adapter.rowIdentity(at: indexPath) {
     print(identity)
     print(adapter.contains(identity))
 }
@@ -1285,34 +1451,28 @@ if let indexPath = indexPaths.first,
 轻量状态变化，例如倒计时、音量动画或在线状态，只重配当前可见 Cell：
 
 ```swift
-adapter.reconfigureRows(
-    forRowID: seatID,
-    in: .seats,
-    scope: .visible
-)
+adapter.refresh(.row(seatID), in: .seats, scope: .visible)
 ```
 
 内容变化会影响自适应高度或布局时，保留 Cell 重配并显式请求重新测量：
 
 ```swift
-adapter.reconfigureRows(
-    forRowID: messageID,
+adapter.refresh(
+    .row(messageID),
     in: .messages,
     scope: .visible,
-    layout: .invalidate
+    action: .reconfigure(layout: .invalidate)
 )
 ```
 
-需要完整 reload/provider 路径时使用 `reloadRows(..., scope: .visible)`；这不承诺 Cell
+需要完整 reload/provider 路径时使用 `adapter.refresh(.row(id), scope: .visible, action: .reload)`；这不承诺 Cell
 对象地址一定改变。非目标 Cell 不会被标记为 reconfigure/reload。
 
-Supplementary 也支持按 kind 或关联 Row ID 做可见重配：
+Collection 使用业务 kind 刷新自定义附属视图。若只需更新某行的徽标，可按 Row ID 定位。
 
 ```swift
-adapter.reconfigureVisibleSupplementaries(
-    ofKind: UICollectionView.elementKindSectionHeader,
-    in: .messages
-)
+adapter.refresh(.supplementary(kind: "summary"), in: .messages, scope: .visible)
+adapter.refresh(.supplementary(kind: "badge", forRowID: messageID), in: .messages, scope: .visible)
 ```
 
 ## 层级列表
@@ -1431,7 +1591,7 @@ let summary = await adapter.apply {
 print("inserted rows:", summary.insertedRowCount)
 print("deleted rows:", summary.deletedRowCount)
 print("moved rows:", summary.movedRowCount)
-print("refreshID changed rows:", summary.rowRefreshIDChangedCount)
+print("version changed rows:", summary.rowIDChangedCount)
 print("snapshot reconfigured rows:", summary.refreshMetrics.snapshotReconfiguredRowCount)
 print("visible reconfigured rows:", summary.refreshMetrics.visibleReconfiguredRowCount)
 print("reloaded rows:", summary.refreshMetrics.reloadedRowCount)
@@ -1441,7 +1601,7 @@ print("completion:", summary.animation.completionState)
 ```
 
 如果较新的 `.coalesceLatest` apply 取代了尚未完成的旧 apply，旧结果会以 `.superseded` 结束；任务在提交前取消时会返回 `.cancelledBeforeCommit`。
-`rowRefreshIDChangedCount` 与 `supplementaryRefreshIDChangedCount` 只描述版本变化；
+`rowIDChangedCount` 与 `supplementaryIDChangedCount` 只统计展示身份保持不变时 `refreshRule.id` 的变化；
 `refreshMetrics` 描述真实规划或执行的动作。Section reload 连带更新的 Row 不重复计入
 `reloadedRowCount`；`.cancelledBeforeCommit` 的动作指标全部为零。
 
@@ -1535,9 +1695,9 @@ tableAdapter.tableDelegate = self
 tableAdapter.tableDataSource = self
 ```
 
-### Collection 行拖放
+### Table 和 Collection 行拖放
 
-`Row.onDrag` 在开始拖动时创建内容。`Row.onDrop` 接收放在该行上、符合声明类型的 provider。两者均支持 iOS 15。拖出行与目标行可以分别声明。
+`Row` 和 `TableRow` 都可以用 `.onDrag` 在开始拖动时创建内容，用 `.onDrop` 接收放在该行上、符合声明类型的 provider。两者均支持 iOS 15。拖出行与目标行可以分别声明。
 
 ```swift
 import UniformTypeIdentifiers
@@ -1565,16 +1725,16 @@ Row("inbox", model: inbox, cell: InboxCell.self) { cell, inbox, _ in
 
 同一行可以同时声明 `onDrag` 和 `onMove`。在 Examples 的编辑模式中，拖动行内容会复制文本，拖动系统排序手柄会调整顺序并触发 `onMove`。
 
-需要自定义整个 collection 的拖放策略时，可以设置 `adapter.dragDelegate` 或 `adapter.dropDelegate`。显式代理优先处理对应方向。将其设为 `nil` 或释放代理对象后，该方向恢复使用 Row 声明。
+需要自定义整个列表的拖放策略时，可以设置 `adapter.dragDelegate` 或 `adapter.dropDelegate`。显式代理优先处理对应方向。将其设为 `nil` 或释放代理对象后，该方向恢复使用 Row 声明。
 
 ## 进阶能力
 
-- `ListStateRow`：描述 loading、empty 和 error 状态。
+- `ListStateRow` 通过 `.loading`、`.empty` 和 `.failure` 描述两种列表的状态行。
 - `DisclosureGroup` / `OutlineGroup`：生成 collection section snapshot 层级。
 - `selected(...)` / `selectionMode(...)`：声明单选、多选和受控选择状态。
-- `itemIdentity(at:)`、`indexPath(for:)`、`indexPaths(forRowID:in:)`：稳定身份与位置双向查询。
-- `reconfigureRows(..., scope: .visible)`：只更新当前可见匹配节点。
-- `ProviderRow` / `ProviderSupplementary`：逐步迁移复杂旧 data source 的逃生口。
+- `rowIdentity(at:)`、`indexPath(for:)`、`indexPaths(forRowID:in:)`：稳定身份与位置双向查询。
+- `refresh(.row(id), scope: .visible)`：只更新当前可见匹配节点。
+- `ProviderRow` / `TableProviderRow` / `ProviderSupplementary`：逐步迁移复杂旧 data source 的逃生口。
 - `ListDiagnosticsOptions` / `lastApplySummary`：定位重复 ID、无效 layout 和 apply 行为。
 
 ## 示例与测试
@@ -1596,7 +1756,7 @@ open ListKit.xcworkspace
 
 | 示例源码 | 组合方式 |
 | --- | --- |
-| [LiveRoomViewModel](Examples/Examples/LiveRoomViewModel.swift) | 简单 Section 内联；麦位、消息、礼物使用链式入口与独立布局／内容方法；房间动态复用消息 RowGroup；管理列表保留 TableHeader 专用入口。 |
+| [LiveRoomViewModel](Examples/Examples/LiveRoomViewModel.swift) | 简单 Section 内联；麦位、消息、礼物使用链式入口与独立布局／内容方法；房间动态复用消息 RowGroup；管理列表在同一个 `supplementaries` 闭包中声明页眉和页脚。 |
 | [ContextMenuDemoViewController](Examples/Examples/ContextMenuDemoViewController.swift) | Section builder 负责组装，`menuRow(for:)` 集中展示单行菜单与生命周期 API。 |
 | [LayoutLabViewController](Examples/Examples/LayoutLabViewController.swift) | 从同一份配置快照组合 rows、完整布局和补充内容；“参数 / 代码”面板同步展示链式调用及补充视图绑定。 |
 
@@ -1722,7 +1882,11 @@ GridLayout(tracks: 2)
 | `trackGroupAlignment` / `ListGridTrackGroupAlignment` | `alignment` / `ListGridAlignment` |
 | `ListLayoutScrollDirection` | `ListAxis` |
 
-`onAppear` / `onDisappear` 仍对应 UIKit 的 willDisplay / didEndDisplaying 回调，闭包继续接收视图、上下文及适用的 model；它们可能随复用多次触发，测量 cell 不触发展示回调。`onTapGesture` 仅用于支持点击手势的 supplementary，仍识别单击。Row 的选择、主操作与刷新继续使用 `onSelect`、`onPrimaryAction`、`refresh`。
+显式标注继承身份时，`TableRow` 和 `Row` 统一使用 `InheritedRowID`，原 `InheritedTableRowID` 已移除。使用类型推断时无需改动。
+
+`ListSupplementaryLifecycle` 已更名为 `ListDisplayLifecycle`。`TableRow` 的 `onAppear` 和 `onDisappear` 移除了 `(model, cell, context)` 重载，需要模型时直接在闭包中捕获。仅读取行 ID 时，可用 `context.row(as:)`。显式标注 `ProviderRow` 类型时使用 `ProviderRow<ID, Cell>`，提供者返回的 Cell 类型也用于可见重配和展示回调。
+
+`onAppear` / `onDisappear` 按每轮显示配对。行和附属视图都支持只接收上下文或同时接收具体视图与上下文。测量不触发展示回调。`onTapGesture` 用于 Table 页眉、页脚和 Collection 附属视图的单击。Row 的选择、主操作与刷新继续使用 `onSelect`、`onPrimaryAction`、`refresh`。
 
 命名参考：[SwiftUI 生命周期与手势](https://developer.apple.com/documentation/swiftui/view-input-and-events)、[LazyVGrid](https://developer.apple.com/documentation/swiftui/lazyvgrid)、[Axis](https://developer.apple.com/documentation/swiftui/axis)。这些调整只改变公开名称，布局、复用和回调时机保持原有契约；旧名称不保留兼容别名。
 

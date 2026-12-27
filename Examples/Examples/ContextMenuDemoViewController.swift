@@ -158,7 +158,7 @@ final class ContextMenuDemoViewController: UIViewController {
         .onContextMenuCommit { [weak self] context, configuration, animator in
             guard let self else { return }
             let id = self.identifier(configuration)
-            self.record("commit · \(id) · row: \(context.item(as: Item.self)?.rawValue ?? "unknown")")
+            self.record("commit · \(id) · row: \(context.row(as: Item.self)?.rawValue ?? "unknown")")
             animator.preferredCommitStyle = .dismiss
             animator.addCompletion { [weak self] in
                 self?.record("commitCompleted · \(id)")

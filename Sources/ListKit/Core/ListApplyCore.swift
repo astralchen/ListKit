@@ -81,40 +81,20 @@ final class ListAsyncMutationBridge<Result: Sendable>: @unchecked Sendable {
     }
 }
 
-/// 区分普通条目与附属视图，以选择对应的刷新规则。
+/// 区分普通条目与附属视图，以选择对应的 UIKit 更新路径。
 enum ListNodeRole: Hashable, Sendable {
     case row
     case supplementary
-}
-
-/// 更新计划中统一保存的条目或附属视图刷新规则。
-enum ListNodeRefreshRule: Equatable, Sendable {
-    case row(ListRowRefreshRule)
-    case supplementary(ListSupplementaryRefreshRule)
 }
 
 /// Planner 使用的最小节点快照，不保留 Cell provider 或 UIKit 对象。
 struct ListNodeSnapshot: Sendable {
     /// 包含 Section、Row 和展示变体的稳定 identity。
     let identity: AnyListIdentity
-    /// 用于判断内容是否发生可刷新变化的调用方标识。
-    let refreshID: AnyListID?
     /// 与节点角色匹配的完整刷新规则。
-    let refreshRule: ListNodeRefreshRule
-    /// 区分普通 Row 与 supplementary，避免两类节点共用刷新规则。
+    let refreshRule: ListRefreshRule
+    /// 区分普通 Row 与 supplementary，避免两类节点共用快照操作。
     let role: ListNodeRole
-
-    init(
-        identity: AnyListIdentity,
-        refreshID: AnyListID?,
-        refreshRule: ListNodeRefreshRule,
-        role: ListNodeRole
-    ) {
-        self.identity = identity
-        self.refreshID = refreshID
-        self.refreshRule = refreshRule
-        self.role = role
-    }
 }
 
 /// 一个 Section 在 planner 中参与 diff 和刷新判断的不可变输入。
@@ -123,8 +103,13 @@ struct ListSectionSnapshot: Sendable {
     let sectionID: AnyListID
     /// Section 内参与结构 diff 和自动刷新的 Row 节点。
     let rows: [ListNodeSnapshot]
-    /// Section 内参与 refreshID 比较的 supplementary 节点。
+    /// Section 内参与内容版本比较的 supplementary 节点。
     let supplementaries: [ListNodeSnapshot]
+}
+
+struct ListSupplementaryReconfiguration {
+    let rule: ListRefreshRule
+    let idChanged: Bool
 }
 
 /// 一次 apply 的结构差异、刷新分组和观测摘要。
@@ -137,19 +122,25 @@ struct ListApplyPlan {
     let snapshotLayoutInvalidationItems: [AnyListIdentity]
     /// 使用 `reloadItems` 进入完整 configuration 路径的 identity。
     let snapshotReloadItems: [AnyListIdentity]
-    /// 因 supplementary 身份替换或 `.reloadSection` 进入完整 reload 路径的 Section。
+    /// 因 supplementary 身份替换或 `.reload` 进入完整 reload 路径的 Section。
     let snapshotReloadSections: [AnyListID]
-    /// snapshot 提交后是否还需检查当前可见 Row 的 policy。
+    /// snapshot 提交后是否还有 Row 或附属视图需要检查可见实例。
     let shouldRunVisibleRefresh: Bool
     /// 内容或顺序发生变化、需要计入 snapshot 动画的 Section 数量。
     let changedSectionCount: Int
     /// mutation 刚提交时即可返回的 `.submitted` 摘要。
     let initialSummary: ListApplySummary
-    /// 新旧节点索引供 adapter 的可见刷新和 supplementary 重配阶段查询。
+    /// 新旧条目索引供 adapter 的可见刷新阶段查询。
     let oldRowsByIdentity: [AnyListIdentity: ListNodeSnapshot]
     let newRowsByIdentity: [AnyListIdentity: ListNodeSnapshot]
-    let oldSupplementariesByIdentity: [AnyListIdentity: ListNodeSnapshot]
-    let newSupplementariesByIdentity: [AnyListIdentity: ListNodeSnapshot]
+    /// 仅保留触发重配、且未被整个分区重载覆盖的附属视图。
+    let supplementaryReconfigurations: [AnyListIdentity: ListSupplementaryReconfiguration]
+
+    var requiresLayoutInvalidation: Bool {
+        !snapshotLayoutInvalidationItems.isEmpty || supplementaryReconfigurations.values.contains {
+            $0.rule.scope == .allMatching && $0.rule.action == .reconfigure(layout: .invalidate)
+        }
+    }
 
     /// 是否存在需要 diffable snapshot 处理的结构或内容变化。
     var hasSnapshotChanges: Bool {
@@ -180,8 +171,8 @@ struct ListApplyPlan {
             deletedRowCount: initialSummary.deletedRowCount,
             movedRowCount: initialSummary.movedRowCount,
             keptRowCount: initialSummary.keptRowCount,
-            rowRefreshIDChangedCount: initialSummary.rowRefreshIDChangedCount,
-            supplementaryRefreshIDChangedCount: initialSummary.supplementaryRefreshIDChangedCount,
+            rowIDChangedCount: initialSummary.rowIDChangedCount,
+            supplementaryIDChangedCount: initialSummary.supplementaryIDChangedCount,
             refreshMetrics: ListRefreshMetrics(
                 snapshotReconfiguredRowCount: initialSummary.refreshMetrics.snapshotReconfiguredRowCount,
                 visibleReconfiguredRowCount: visibleReconfiguredRowCount,
@@ -196,14 +187,68 @@ struct ListApplyPlan {
     }
 }
 
+/// UIKit 可以提前配置附属视图。按实例记录待执行的重配，不持有视图或配置闭包。
+@MainActor
+final class ListSupplementaryRefreshTracker {
+    private final class Entry {
+        let key: ListSupplementaryRefreshKey
+        var pending = false
+
+        init(_ key: ListSupplementaryRefreshKey) { self.key = key }
+    }
+
+    private let entries = NSMapTable<AnyObject, Entry>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory
+    )
+
+    func configured(_ view: AnyObject, identity: AnyListIdentity, rowID: AnyListID? = nil) {
+        let key = ListSupplementaryRefreshKey(identity: identity, rowID: rowID)
+        if let entry = entries.object(forKey: view), entry.key == key {
+            entry.pending = false
+        } else {
+            entries.setObject(Entry(key), forKey: view)
+        }
+    }
+
+    func schedule(_ plan: ListApplyPlan) {
+        schedule(Set(plan.supplementaryReconfigurations.compactMap {
+            $0.value.rule.scope == .allMatching ? ListSupplementaryRefreshKey(identity: $0.key) : nil
+        }))
+    }
+
+    func schedule(_ identities: Set<ListSupplementaryRefreshKey>) {
+        guard !identities.isEmpty else { return }
+        let iterator = entries.objectEnumerator()
+        while let entry = iterator?.nextObject() as? Entry {
+            if identities.contains(entry.key) || identities.contains(.init(identity: entry.key.identity)) {
+                entry.pending = true
+            }
+        }
+    }
+
+    /// 快照提交期间可能已经出队新视图，或在 willDisplay 中完成了重配。
+    func needsVisibleRefresh(_ view: AnyObject, identity: AnyListIdentity, scope: ListRefreshScope) -> Bool {
+        guard scope == .allMatching, let entry = entries.object(forKey: view),
+              entry.key.identity == identity else { return true }
+        return entry.pending
+    }
+
+    /// 已在可见阶段重配或重新出队的视图无需在 willDisplay 时再次配置。
+    func consumePending(_ view: AnyObject, identity: AnyListIdentity) -> Bool {
+        guard let entry = entries.object(forKey: view), entry.key.identity == identity, entry.pending else {
+            return false
+        }
+        entry.pending = false
+        return true
+    }
+}
+
 /// 等待 coordinator 执行的全量刷新请求。
-struct ListReloadAllRequest {
+struct ListFullRefreshRequest {
     /// 全量刷新使用的 mutation 调度与动画配置。
     let transaction: ListTransaction
     /// reloadData 后重配可见内容时使用的过渡方式。
     let transition: ListContentTransition
-    /// 仅 async 调用设置，用于 commit gate 前从统一队列移除 subscriber。
-    let subscriberID: UUID?
     var beginCommit: (() -> Bool)? = nil
     /// 内部状态、布局和滚动锚点恢复后调用的最终回调。
     let completion: ((ListApplySummary) -> Void)?
@@ -263,9 +308,8 @@ enum ListPendingMutationKind: Equatable {
     case outlineChange
     case rowMove
     case apply
-    case rowRefresh
-    case sectionReload
-    case reloadAll
+    case targetedRefresh
+    case fullRefresh
 }
 
 @MainActor
@@ -277,7 +321,7 @@ final class ListPendingMutationRequest {
         case finished
     }
 
-    /// 请求类型决定队列合并和 reloadAll 覆盖规则。
+    /// 请求类型决定队列合并和全量刷新覆盖规则。
     let kind: ListPendingMutationKind
     /// `.serial` 保留每个请求；`.coalesceLatest` 允许合并或替代。
     let updatePolicy: ListUpdatePolicy
@@ -291,9 +335,8 @@ final class ListPendingMutationRequest {
     /// 非合并请求的 async subscriber；completion/fire-and-forget 不设置。
     private let subscriberID: UUID?
     private let cancellationHandler: (() -> Void)?
-    /// Row/Section payload 在同类型请求相邻入队时参与合并。
-    private var rowRefresh: RowRefreshPayload?
-    private var sectionReload: SectionReloadPayload?
+    /// 相邻的定向刷新请求可合并。
+    private var targetedRefresh: RefreshPayload?
 
     init(
         kind: ListPendingMutationKind,
@@ -314,66 +357,36 @@ final class ListPendingMutationRequest {
     }
 
     init(
-        rowIDs: [AnyListID],
+        targets: [ListRefreshTarget],
         sectionID: AnyListID?,
         scope: ListRefreshScope,
-        action: ListRowRefreshAction,
+        action: ListRefreshAction,
         transaction: ListTransaction,
         subscriberID: UUID? = nil,
         beginCommit: (() -> Bool)? = nil,
         completion: ((ListRefreshSummary) -> Void)?,
         execute: @escaping (
-            [ListRowRefreshSubscriber],
+            [ListRefreshSubscriber],
             AnyListID?,
             ListRefreshScope,
             ListTransaction,
         ) -> Void
     ) {
-        self.kind = .rowRefresh
+        self.kind = .targetedRefresh
         self.updatePolicy = transaction.updatePolicy
         self.requiresCommittedUpdates = false
         self.subscriberID = nil
         self.cancellationHandler = nil
         self.startHandler = {}
         self.supersedeHandler = {}
-        self.rowRefresh = RowRefreshPayload(
+        self.targetedRefresh = RefreshPayload(
             sectionID: sectionID,
             scope: scope,
             transaction: transaction,
-            subscribers: [ListRowRefreshSubscriber(
+            subscribers: [ListRefreshSubscriber(
                 id: subscriberID,
-                rowIDs: Set(rowIDs),
+                targets: Set(targets),
                 action: action,
-                beginCommit: beginCommit,
-                completion: completion
-            )],
-            execute: execute
-        )
-    }
-
-    init(
-        sectionIDs: [AnyListID],
-        transaction: ListTransaction,
-        subscriberID: UUID? = nil,
-        beginCommit: (() -> Bool)? = nil,
-        completion: ((ListRefreshSummary) -> Void)?,
-        execute: @escaping (
-            [ListSectionReloadSubscriber],
-            ListTransaction,
-        ) -> Void
-    ) {
-        self.kind = .sectionReload
-        self.updatePolicy = transaction.updatePolicy
-        self.requiresCommittedUpdates = false
-        self.subscriberID = nil
-        self.cancellationHandler = nil
-        self.startHandler = {}
-        self.supersedeHandler = {}
-        self.sectionReload = SectionReloadPayload(
-            transaction: transaction,
-            subscribers: [ListSectionReloadSubscriber(
-                id: subscriberID,
-                sectionIDs: Set(sectionIDs),
                 beginCommit: beginCommit,
                 completion: completion
             )],
@@ -385,19 +398,12 @@ final class ListPendingMutationRequest {
     func start() {
         precondition(state == .queued)
         state = .starting
-        if let rowRefresh {
-            rowRefresh.execute(
-                rowRefresh.subscribers,
-                rowRefresh.sectionID,
-                rowRefresh.scope,
-                rowRefresh.transaction
-            )
-            return
-        }
-        if let sectionReload {
-            sectionReload.execute(
-                sectionReload.subscribers,
-                sectionReload.transaction
+        if let targetedRefresh {
+            targetedRefresh.execute(
+                targetedRefresh.subscribers,
+                targetedRefresh.sectionID,
+                targetedRefresh.scope,
+                targetedRefresh.transaction
             )
             return
         }
@@ -408,19 +414,10 @@ final class ListPendingMutationRequest {
     func supersede() {
         guard state == .queued else { return }
         state = .finished
-        if let rowRefresh {
-            for subscriber in rowRefresh.subscribers {
+        if let targetedRefresh {
+            for subscriber in targetedRefresh.subscribers {
                 subscriber.completion?(ListRefreshSummary(
-                    requestedTargetCount: subscriber.rowIDs.count,
-                    animation: ListAnimationSummary(completionState: .superseded)
-                ))
-            }
-            return
-        }
-        if let sectionReload {
-            for subscriber in sectionReload.subscribers {
-                subscriber.completion?(ListRefreshSummary(
-                    requestedTargetCount: subscriber.sectionIDs.count,
+                    requestedTargetCount: subscriber.targets.count,
                     animation: ListAnimationSummary(completionState: .superseded)
                 ))
             }
@@ -438,37 +435,24 @@ final class ListPendingMutationRequest {
         state = .finished
     }
 
-    /// 合并兼容的 Row 刷新；action 冲突按 reload > invalidate > reconfigure 升级。
+    /// 合并兼容的定向刷新；action 冲突按 reload > invalidate > reconfigure 升级。
     ///
     /// Section、scope 或 transaction 不同会影响目标和动画语义，因此不允许合并。
-    func mergeCompatibleRowRefresh(_ request: ListPendingMutationRequest) -> Bool {
+    func mergeCompatibleRefresh(_ request: ListPendingMutationRequest) -> Bool {
         guard updatePolicy == .coalesceLatest,
               request.updatePolicy == .coalesceLatest,
-              var current = rowRefresh,
-              let incoming = request.rowRefresh,
+              var current = targetedRefresh,
+              let incoming = request.targetedRefresh,
               current.sectionID == incoming.sectionID,
               current.scope == incoming.scope,
               current.transaction == incoming.transaction else { return false }
 
         current.subscribers.append(contentsOf: incoming.subscribers)
-        rowRefresh = current
+        targetedRefresh = current
         return true
     }
 
-    /// 合并 transaction 相同的 pending Section reload，并保留所有完成回调。
-    func mergeCompatibleSectionReload(_ request: ListPendingMutationRequest) -> Bool {
-        guard updatePolicy == .coalesceLatest,
-              request.updatePolicy == .coalesceLatest,
-              var current = sectionReload,
-              let incoming = request.sectionReload,
-              current.transaction == incoming.transaction else { return false }
-
-        current.subscribers.append(contentsOf: incoming.subscribers)
-        sectionReload = current
-        return true
-    }
-
-    private struct RowRefreshPayload {
+    private struct RefreshPayload {
         /// 可选 Section 过滤条件；不同过滤条件的请求不能合并。
         let sectionID: AnyListID?
         /// 执行前解析目标时使用的可见性范围。
@@ -476,23 +460,12 @@ final class ListPendingMutationRequest {
         /// 动画和队列语义；仅完全相同的 transaction 可以合并。
         let transaction: ListTransaction
         /// 每个原始请求保留自己的目标、action、取消标识和 completion。
-        var subscribers: [ListRowRefreshSubscriber]
+        var subscribers: [ListRefreshSubscriber]
         /// 由具体 adapter 提供的执行入口，出队时才解析 snapshot identity。
         let execute: (
-            [ListRowRefreshSubscriber],
+            [ListRefreshSubscriber],
             AnyListID?,
             ListRefreshScope,
-            ListTransaction
-        ) -> Void
-    }
-
-    private struct SectionReloadPayload {
-        /// 动画和队列语义；仅完全相同的 transaction 可以合并。
-        let transaction: ListTransaction
-        var subscribers: [ListSectionReloadSubscriber]
-        /// 由具体 adapter 提供的执行入口。
-        let execute: (
-            [ListSectionReloadSubscriber],
             ListTransaction
         ) -> Void
     }
@@ -516,31 +489,16 @@ final class ListPendingMutationRequest {
                 callbacks: cancellationHandler.map { [$0] } ?? []
             )
         }
-        if var rowRefresh,
-           let index = rowRefresh.subscribers.firstIndex(where: { $0.id == id }) {
-            let subscriber = rowRefresh.subscribers.remove(at: index)
-            self.rowRefresh = rowRefresh
+        if var targetedRefresh,
+           let index = targetedRefresh.subscribers.firstIndex(where: { $0.id == id }) {
+            let subscriber = targetedRefresh.subscribers.remove(at: index)
+            self.targetedRefresh = targetedRefresh
             return CancellationResult(
                 matched: true,
-                shouldRemoveRequest: rowRefresh.subscribers.isEmpty,
+                shouldRemoveRequest: targetedRefresh.subscribers.isEmpty,
                 callbacks: subscriber.completion.map { completion in
                     [{ completion(ListRefreshSummary(
-                        requestedTargetCount: subscriber.rowIDs.count,
-                        animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-                    )) }]
-                } ?? []
-            )
-        }
-        if var sectionReload,
-           let index = sectionReload.subscribers.firstIndex(where: { $0.id == id }) {
-            let subscriber = sectionReload.subscribers.remove(at: index)
-            self.sectionReload = sectionReload
-            return CancellationResult(
-                matched: true,
-                shouldRemoveRequest: sectionReload.subscribers.isEmpty,
-                callbacks: subscriber.completion.map { completion in
-                    [{ completion(ListRefreshSummary(
-                        requestedTargetCount: subscriber.sectionIDs.count,
+                        requestedTargetCount: subscriber.targets.count,
                         animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
                     )) }]
                 } ?? []
@@ -553,21 +511,11 @@ final class ListPendingMutationRequest {
     func cancelBeforeCommitCallbacks() -> [() -> Void] {
         guard state == .queued else { return [] }
         state = .finished
-        if let rowRefresh {
-            return rowRefresh.subscribers.compactMap { subscriber in
+        if let targetedRefresh {
+            return targetedRefresh.subscribers.compactMap { subscriber in
                 subscriber.completion.map { completion in
                     { completion(ListRefreshSummary(
-                        requestedTargetCount: subscriber.rowIDs.count,
-                        animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
-                    )) }
-                }
-            }
-        }
-        if let sectionReload {
-            return sectionReload.subscribers.compactMap { subscriber in
-                subscriber.completion.map { completion in
-                    { completion(ListRefreshSummary(
-                        requestedTargetCount: subscriber.sectionIDs.count,
+                        requestedTargetCount: subscriber.targets.count,
                         animation: ListAnimationSummary(completionState: .cancelledBeforeCommit)
                     )) }
                 }
@@ -577,18 +525,10 @@ final class ListPendingMutationRequest {
     }
 }
 
-struct ListRowRefreshSubscriber {
+struct ListRefreshSubscriber {
     let id: UUID?
-    let rowIDs: Set<AnyListID>
-    let action: ListRowRefreshAction
-    /// async subscriber 在真正执行时检查取消；返回 false 已恢复其 continuation。
-    var beginCommit: (() -> Bool)? = nil
-    let completion: ((ListRefreshSummary) -> Void)?
-}
-
-struct ListSectionReloadSubscriber {
-    let id: UUID?
-    let sectionIDs: Set<AnyListID>
+    let targets: Set<ListRefreshTarget>
+    let action: ListRefreshAction
     /// async subscriber 在真正执行时检查取消；返回 false 已恢复其 continuation。
     var beginCommit: (() -> Bool)? = nil
     let completion: ((ListRefreshSummary) -> Void)?
@@ -609,12 +549,8 @@ final class ListMutationScheduler {
     }
 
     func enqueue(_ request: ListPendingMutationRequest) {
-        if request.kind == .rowRefresh,
-           pending.last?.mergeCompatibleRowRefresh(request) == true {
-            return
-        }
-        if request.kind == .sectionReload,
-           pending.last?.mergeCompatibleSectionReload(request) == true {
+        if request.kind == .targetedRefresh,
+           pending.last?.mergeCompatibleRefresh(request) == true {
             return
         }
 
@@ -629,8 +565,8 @@ final class ListMutationScheduler {
                   request.kind == .apply {
             coordinator.supersedeActiveApply()
         } else if request.updatePolicy == .coalesceLatest,
-                  request.kind == .reloadAll,
-                  pending.last?.kind == .reloadAll,
+                  request.kind == .fullRefresh,
+                  pending.last?.kind == .fullRefresh,
                   pending.last?.updatePolicy == .coalesceLatest {
             superseded = pending.removeLast()
         }
@@ -673,7 +609,7 @@ final class ListMutationScheduler {
     }
 }
 
-extension ListRowRefreshAction {
+extension ListRefreshAction {
     /// 返回生命周期影响更强的 action，用于合并重复 presentation identity。
     static func stronger(_ lhs: Self, _ rhs: Self) -> Self {
         func rank(_ action: Self) -> Int {
@@ -710,13 +646,13 @@ private struct ListSnapshotRefreshPlan {
 }
 
 extension ListRefreshTrigger {
-    /// 在 presentation identity 保持不变时，按新旧 refreshID 解析本次 apply 是否刷新。
-    func shouldRefresh(newRefreshID: AnyListID?, oldRefreshID: AnyListID?) -> Bool {
+    /// 在 presentation identity 保持不变时，按新旧内容版本解析本次 apply 是否刷新。
+    func shouldRefresh(newID: AnyListID?, oldID: AnyListID?) -> Bool {
         switch self {
         case .automatic:
-            return newRefreshID == nil || newRefreshID != oldRefreshID
-        case .refreshIDChanges:
-            return newRefreshID != oldRefreshID
+            return newID == nil || newID != oldID
+        case .idChanges:
+            return newID != oldID
         case .everyApply:
             return true
         case .never:
@@ -733,7 +669,8 @@ enum ListApplyPlanner {
         new newSections: [ListSectionSnapshot],
         options: ListApplyOptions,
         diagnosticsIssues: [ListDiagnosticsIssue],
-        supplementaryReplacementSections: [AnyListID] = []
+        supplementaryReplacementSections: [AnyListID] = [],
+        visibleSupplementaries: @autoclosure () -> Set<AnyListIdentity> = []
     ) -> ListApplyPlan {
         let oldRows = oldSections.flatMap(\.rows)
         let newRows = newSections.flatMap(\.rows)
@@ -756,10 +693,22 @@ enum ListApplyPlanner {
                 newRows: newRows,
                 oldSupplementariesByIdentity: oldSupplementariesByIdentity,
                 newSupplementaries: newSupplementaries,
-                supplementaryReplacementSections: supplementaryReplacementSections
+                supplementaryReplacementSections: supplementaryReplacementSections,
+                visibleSupplementaries: visibleSupplementaries
             )
             : ListSnapshotRefreshPlan()
         let reloadedSectionIDs = Set(snapshotRefresh.reloadSections)
+        var supplementaryReconfigurations: [AnyListIdentity: ListSupplementaryReconfiguration] = [:]
+        if shouldApplyDiffable {
+            for node in newSupplementaries {
+                guard !reloadedSectionIDs.contains(node.identity.sectionID),
+                      let old = oldSupplementariesByIdentity[node.identity],
+                      shouldReconfigureSupplementary(node, oldSupplementary: old) else { continue }
+                supplementaryReconfigurations[node.identity] = ListSupplementaryReconfiguration(
+                    rule: node.refreshRule, idChanged: old.refreshRule.id != node.refreshRule.id
+                )
+            }
+        }
         let initialSummary = makeSummary(
             oldRowsByIdentity: oldRowsByIdentity,
             newRowsByIdentity: newRowsByIdentity,
@@ -781,19 +730,16 @@ enum ListApplyPlanner {
             snapshotLayoutInvalidationItems: snapshotRefresh.layoutInvalidationItems,
             snapshotReloadItems: snapshotRefresh.reloadItems,
             snapshotReloadSections: snapshotRefresh.reloadSections,
-            shouldRunVisibleRefresh: hasVisibleRefresh(
-                oldRowsByIdentity: oldRowsByIdentity,
-                newRows: newRows,
-                oldSupplementariesByIdentity: oldSupplementariesByIdentity,
-                newSupplementaries: newSupplementaries,
-                excludingSections: reloadedSectionIDs
-            ),
+            shouldRunVisibleRefresh: !supplementaryReconfigurations.isEmpty || newRows.contains { row in
+                guard !reloadedSectionIDs.contains(row.identity.sectionID),
+                      let old = oldRowsByIdentity[row.identity] else { return false }
+                return shouldRefreshVisibleRow(row, oldRow: old)
+            },
             changedSectionCount: sectionChanges.changedCount,
             initialSummary: initialSummary,
             oldRowsByIdentity: oldRowsByIdentity,
             newRowsByIdentity: newRowsByIdentity,
-            oldSupplementariesByIdentity: oldSupplementariesByIdentity,
-            newSupplementariesByIdentity: newSupplementariesByIdentity
+            supplementaryReconfigurations: supplementaryReconfigurations
         )
     }
 
@@ -802,24 +748,24 @@ enum ListApplyPlanner {
         _ row: ListNodeSnapshot,
         oldRow: ListNodeSnapshot
     ) -> Bool {
-        guard case .row(let rule) = row.refreshRule,
-              rule.scope == .visible else { return false }
-        return rule.trigger.shouldRefresh(
-            newRefreshID: row.refreshID,
-            oldRefreshID: oldRow.refreshID
+        let rule = row.refreshRule
+        guard row.role == .row, rule.scope == .visible else { return false }
+        return rule.when.shouldRefresh(
+            newID: row.refreshRule.id,
+            oldID: oldRow.refreshRule.id
         )
     }
 
-    /// 根据 supplementary policy 与 refreshID 变化判断是否重配可见视图。
-    static func shouldRefreshVisibleSupplementary(
+    /// 判断附属视图是否触发重配。执行阶段再按 scope 处理已配置的视图。
+    static func shouldReconfigureSupplementary(
         _ supplementary: ListNodeSnapshot,
         oldSupplementary: ListNodeSnapshot
     ) -> Bool {
-        guard case .supplementary(let rule) = supplementary.refreshRule,
-              case .reconfigureVisible = rule.action else { return false }
-        return rule.trigger.shouldRefresh(
-            newRefreshID: supplementary.refreshID,
-            oldRefreshID: oldSupplementary.refreshID
+        let rule = supplementary.refreshRule
+        guard supplementary.role == .supplementary, case .reconfigure = rule.action else { return false }
+        return rule.when.shouldRefresh(
+            newID: supplementary.refreshRule.id,
+            oldID: oldSupplementary.refreshRule.id
         )
     }
 
@@ -847,22 +793,30 @@ enum ListApplyPlanner {
         newRows: [ListNodeSnapshot],
         oldSupplementariesByIdentity: [AnyListIdentity: ListNodeSnapshot],
         newSupplementaries: [ListNodeSnapshot],
-        supplementaryReplacementSections: [AnyListID]
+        supplementaryReplacementSections: [AnyListID],
+        visibleSupplementaries: () -> Set<AnyListIdentity>
     ) -> ListSnapshotRefreshPlan {
-        // 身份替换属于结构变化，不受 refreshID 或 never 刷新策略影响。
+        // 身份替换属于结构变化，不受内容版本或 .never 刷新策略影响。
         // 先确定分区重载，再解析条目动作，避免同一分区同时参与分区重载与条目刷新。
         var reloadedSectionIDs: Set<AnyListID> = []
         var orderedReloadSectionIDs = supplementaryReplacementSections.filter {
             reloadedSectionIDs.insert($0).inserted
         }
+        var visibleIDs: Set<AnyListIdentity>?
         for supplementary in newSupplementaries {
+            let rule = supplementary.refreshRule
             guard let oldSupplementary = oldSupplementariesByIdentity[supplementary.identity],
-                  case .supplementary(let rule) = supplementary.refreshRule,
-                  rule.action == .reloadSection,
-                  rule.trigger.shouldRefresh(
-                    newRefreshID: supplementary.refreshID,
-                    oldRefreshID: oldSupplementary.refreshID
+                  supplementary.role == .supplementary,
+                  rule.action == .reload,
+                  rule.when.shouldRefresh(
+                    newID: supplementary.refreshRule.id,
+                    oldID: oldSupplementary.refreshRule.id
                   ) else { continue }
+            // 分区重载必须随快照提交，按提交前真正显示的附属视图筛选，不能仅判断分区可见。
+            if rule.scope == .visible {
+                if visibleIDs == nil { visibleIDs = visibleSupplementaries() }
+                guard visibleIDs?.contains(supplementary.identity) == true else { continue }
+            }
             if reloadedSectionIDs.insert(supplementary.identity.sectionID).inserted {
                 orderedReloadSectionIDs.append(supplementary.identity.sectionID)
             }
@@ -870,19 +824,20 @@ enum ListApplyPlanner {
 
         // 同一 presentation identity 可能由重复展示描述命中。先按 identity 汇总最强
         // action，再统一输出，保证三类 snapshot 操作互斥且不会重复提交。
-        var resolvedActions: [AnyListIdentity: ListRowRefreshAction] = [:]
+        var resolvedActions: [AnyListIdentity: ListRefreshAction] = [:]
         for row in newRows {
+            let rule = row.refreshRule
             guard !reloadedSectionIDs.contains(row.identity.sectionID),
                   let oldRow = oldRowsByIdentity[row.identity],
-                  case .row(let rule) = row.refreshRule,
+                  row.role == .row,
                   rule.scope == .allMatching,
-                  rule.trigger.shouldRefresh(
-                    newRefreshID: row.refreshID,
-                    oldRefreshID: oldRow.refreshID
+                  rule.when.shouldRefresh(
+                    newID: row.refreshRule.id,
+                    oldID: oldRow.refreshRule.id
                   ) else { continue }
 
             if let existing = resolvedActions[row.identity] {
-                resolvedActions[row.identity] = ListRowRefreshAction.stronger(existing, rule.action)
+                resolvedActions[row.identity] = ListRefreshAction.stronger(existing, rule.action)
             } else {
                 resolvedActions[row.identity] = rule.action
             }
@@ -906,32 +861,6 @@ enum ListApplyPlanner {
         return result
     }
 
-    /// 判断 snapshot 后是否仍存在未被 Section reload 覆盖的可见刷新声明。
-    private static func hasVisibleRefresh(
-        oldRowsByIdentity: [AnyListIdentity: ListNodeSnapshot],
-        newRows: [ListNodeSnapshot],
-        oldSupplementariesByIdentity: [AnyListIdentity: ListNodeSnapshot],
-        newSupplementaries: [ListNodeSnapshot],
-        excludingSections: Set<AnyListID>
-    ) -> Bool {
-        let hasRowRefresh = newRows.contains { row in
-            guard !excludingSections.contains(row.identity.sectionID),
-                  let oldRow = oldRowsByIdentity[row.identity] else { return false }
-            return shouldRefreshVisibleRow(row, oldRow: oldRow)
-        }
-        if hasRowRefresh { return true }
-        return newSupplementaries.contains { supplementary in
-            guard !excludingSections.contains(supplementary.identity.sectionID),
-                  let oldSupplementary = oldSupplementariesByIdentity[supplementary.identity] else {
-                return false
-            }
-            return shouldRefreshVisibleSupplementary(
-                supplementary,
-                oldSupplementary: oldSupplementary
-            )
-        }
-    }
-
     /// 将结构集合差异与刷新指标汇总为同步提交阶段的 summary。
     private static func makeSummary(
         oldRowsByIdentity: [AnyListIdentity: ListNodeSnapshot],
@@ -946,16 +875,16 @@ enum ListApplyPlanner {
         let oldIDs = Set(oldRowsByIdentity.keys)
         let newIDs = Set(newRowsByIdentity.keys)
         let keptIDs = oldIDs.intersection(newIDs)
-        let rowRefreshIDChangedCount = keptIDs.reduce(into: 0) { count, identity in
-            guard oldRowsByIdentity[identity]?.refreshID != newRowsByIdentity[identity]?.refreshID else { return }
+        let rowIDChangedCount = keptIDs.reduce(into: 0) { count, identity in
+            guard oldRowsByIdentity[identity]?.refreshRule.id != newRowsByIdentity[identity]?.refreshRule.id else { return }
             count += 1
         }
 
         let oldSupplementaryIDs = Set(oldSupplementariesByIdentity.keys)
         let newSupplementaryIDs = Set(newSupplementariesByIdentity.keys)
         let keptSupplementaryIDs = oldSupplementaryIDs.intersection(newSupplementaryIDs)
-        let supplementaryRefreshIDChangedCount = keptSupplementaryIDs.reduce(into: 0) { count, identity in
-            guard oldSupplementariesByIdentity[identity]?.refreshID != newSupplementariesByIdentity[identity]?.refreshID else { return }
+        let supplementaryIDChangedCount = keptSupplementaryIDs.reduce(into: 0) { count, identity in
+            guard oldSupplementariesByIdentity[identity]?.refreshRule.id != newSupplementariesByIdentity[identity]?.refreshRule.id else { return }
             count += 1
         }
 
@@ -968,8 +897,8 @@ enum ListApplyPlanner {
             deletedRowCount: oldIDs.subtracting(newIDs).count,
             movedRowCount: movedRowCount,
             keptRowCount: keptIDs.count,
-            rowRefreshIDChangedCount: rowRefreshIDChangedCount,
-            supplementaryRefreshIDChangedCount: supplementaryRefreshIDChangedCount,
+            rowIDChangedCount: rowIDChangedCount,
+            supplementaryIDChangedCount: supplementaryIDChangedCount,
             refreshMetrics: refreshMetrics,
             diagnosticsIssues: diagnosticsIssues
         )
@@ -1055,7 +984,7 @@ private struct ListSectionChangeFingerprint: Equatable {
     /// 保留 supplementary 顺序的内容指纹。
     let supplementaries: [ListNodeChangeFingerprint]
 
-    /// 从 planner 的 Section 快照提取结构与 refreshID 指纹。
+    /// 从 planner 的 Section 快照提取结构与内容版本指纹。
     init(section: ListSectionSnapshot) {
         rows = section.rows.map(ListNodeChangeFingerprint.init)
         supplementaries = section.supplementaries.map(ListNodeChangeFingerprint.init)
@@ -1079,12 +1008,12 @@ private struct ListNodeChangeFingerprint: Equatable {
     /// 节点的 presentation identity。
     let identity: AnyListIdentity
     /// 调用方提供的内容版本标识。
-    let refreshID: AnyListID?
+    let version: AnyListID?
 
     /// 从 planner 节点提取内容变化所需的最小字段。
     init(node: ListNodeSnapshot) {
         identity = node.identity
-        refreshID = node.refreshID
+        version = node.refreshRule.id
     }
 }
 
@@ -1119,6 +1048,18 @@ final class ListAnimationCompletionCoordinator {
     }
 }
 
+extension TableSection {
+    var coreSnapshot: ListSectionSnapshot {
+        ListSectionSnapshot(
+            sectionID: AnyListID(id),
+            rows: rows.map { ListNodeSnapshot(identity: $0.identity, refreshRule: $0.refreshRule, role: .row) },
+            supplementaries: supplementaries.map {
+                ListNodeSnapshot(identity: $0.identity, refreshRule: $0.refreshRule, role: .supplementary)
+            }
+        )
+    }
+}
+
 extension ListDiagnostics {
     /// 检查 Section、Row 和 supplementary presentation identity 是否重复。
     static func validate(_ sections: [ListSectionSnapshot]) -> [ListDiagnosticsIssue] {
@@ -1146,13 +1087,24 @@ extension ListDiagnostics {
                 )
             }
 
-            for supplementary in section.supplementaries where !seenSupplementaries.insert(supplementary.identity).inserted {
+            var kindCounts: [String: Int] = [:]
+            for supplementary in section.supplementaries {
+                if let kind = supplementary.identity.supplementaryKind {
+                    kindCounts[kind, default: 0] += 1
+                }
+                guard !seenSupplementaries.insert(supplementary.identity).inserted else { continue }
                 issues.append(
                     ListDiagnosticsIssue(
                         kind: .duplicateSupplementary,
                         message: "ListKit: duplicate supplementary identity in section \(section.sectionID)"
                     )
                 )
+            }
+            for (kind, count) in kindCounts where count > 1 {
+                issues.append(ListDiagnosticsIssue(
+                    kind: .duplicateSupplementaryKind,
+                    message: "ListKit: section \(section.sectionID) declares \(count) supplementary views for kind \(kind); each kind must identify one declaration within a section"
+                ))
             }
         }
 
@@ -1192,7 +1144,7 @@ enum ListApplyLogger {
               argumentIndex + 1 < arguments.count,
               arguments[argumentIndex + 1] == "true" else { return }
         let message = (
-            "\(prefix): sectionInserted=\(summary.insertedSectionCount), sectionDeleted=\(summary.deletedSectionCount), sectionMoved=\(summary.movedSectionCount), sectionKept=\(summary.keptSectionCount), rowInserted=\(summary.insertedRowCount), rowDeleted=\(summary.deletedRowCount), rowMoved=\(summary.movedRowCount), rowKept=\(summary.keptRowCount), rowRefreshIDChanged=\(summary.rowRefreshIDChangedCount), snapshotReconfiguredRows=\(summary.refreshMetrics.snapshotReconfiguredRowCount), visibleReconfiguredRows=\(summary.refreshMetrics.visibleReconfiguredRowCount), reloadedRows=\(summary.refreshMetrics.reloadedRowCount), supplementaryRefreshIDChanged=\(summary.supplementaryRefreshIDChangedCount), visibleReconfiguredSupplementaries=\(summary.refreshMetrics.visibleReconfiguredSupplementaryCount), reloadedSections=\(summary.refreshMetrics.reloadedSectionCount), animation=\(summary.animation.completionState), snapshotAnimated=\(summary.animation.snapshotAnimated), outlineAnimated=\(summary.animation.outlineAnimatedSectionCount), contentTransitions=\(summary.animation.contentTransitionCount), layoutAnimated=\(summary.animation.layoutAnimated), scrollAnimated=\(summary.animation.scrollAnimated), anchorCompensation=\(summary.animation.anchorCompensation), reduceMotion=\(summary.animation.reduceMotionApplied), diagnostics=\(summary.diagnosticsIssues.count)"
+            "\(prefix): sectionInserted=\(summary.insertedSectionCount), sectionDeleted=\(summary.deletedSectionCount), sectionMoved=\(summary.movedSectionCount), sectionKept=\(summary.keptSectionCount), rowInserted=\(summary.insertedRowCount), rowDeleted=\(summary.deletedRowCount), rowMoved=\(summary.movedRowCount), rowKept=\(summary.keptRowCount), rowIDChanged=\(summary.rowIDChangedCount), snapshotReconfiguredRows=\(summary.refreshMetrics.snapshotReconfiguredRowCount), visibleReconfiguredRows=\(summary.refreshMetrics.visibleReconfiguredRowCount), reloadedRows=\(summary.refreshMetrics.reloadedRowCount), supplementaryIDChanged=\(summary.supplementaryIDChangedCount), visibleReconfiguredSupplementaries=\(summary.refreshMetrics.visibleReconfiguredSupplementaryCount), reloadedSections=\(summary.refreshMetrics.reloadedSectionCount), animation=\(summary.animation.completionState), snapshotAnimated=\(summary.animation.snapshotAnimated), outlineAnimated=\(summary.animation.outlineAnimatedSectionCount), contentTransitions=\(summary.animation.contentTransitionCount), layoutAnimated=\(summary.animation.layoutAnimated), scrollAnimated=\(summary.animation.scrollAnimated), anchorCompensation=\(summary.animation.anchorCompensation), reduceMotion=\(summary.animation.reduceMotionApplied), diagnostics=\(summary.diagnosticsIssues.count)"
         )
         applyLogger.debug("\(message, privacy: .public)")
         #endif

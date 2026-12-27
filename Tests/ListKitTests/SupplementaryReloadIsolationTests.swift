@@ -30,14 +30,14 @@ import XCTest
                             alignment: .bottom)
                     }
                 } supplementaries: {
-                    SectionSupplementary(ReviewView.self, kind: "header", elementID: version) { view, _ in
+                    SectionSupplementary(version, kind: "header", view: ReviewView.self) { view, _ in
                         configurations["header-\(id)", default: 0] += 1
                         view.value = version
                     }.refresh(when: .never)
-                    SectionSupplementary(ReviewView.self, kind: "footer", elementID: "stable") { view, _ in
+                    SectionSupplementary("stable", kind: "footer", view: ReviewView.self) { view, _ in
                         configurations["footer-\(id)", default: 0] += 1
                         view.value = version
-                    }.refreshID(version).refresh(when: .refreshIDChanges)
+                    }.refresh(id: version, when: .idChanges)
                 }.selectionMode(.multiple)
             }
             await f.adapter.apply(transaction: .disabled) {
@@ -99,14 +99,13 @@ import XCTest
                     Row(0, model: 0, cell: ReviewCell.self) { _, _, _ in }
                 } supplementaries: {
                     if changesType && version > 0 {
-                        SectionSupplementary(OtherReviewView.self, kind: kind, elementID: 0) { view, _ in
+                        SectionSupplementary(0, kind: kind, view: OtherReviewView.self) { view, _ in
                             view.value = version
                         }
                         .refresh(when: .never)
                     } else {
                         SectionSupplementary(
-                            ReviewView.self, kind: kind, elementID: changesType ? 0 : version
-                        ) { view, _ in view.value = version }
+                            changesType ? 0 : version, kind: kind, view: ReviewView.self) { view, _ in view.value = version }
                         .refresh(when: .never)
                     }
                 }
@@ -125,7 +124,7 @@ import XCTest
                                 alignment: .top)
                         }
                     } supplementaries: {
-                        SectionSupplementary(ReviewView.self, kind: kind, elementID: 0) { _, _ in }
+                        SectionSupplementary(0, kind: kind, view: ReviewView.self) { _, _ in }
                     }
                 }
                 f.collection.layoutIfNeeded()
@@ -157,7 +156,7 @@ import XCTest
             } layout: {
                 GridLayout(tracks: 1).itemMainAxisSize(.fixed(40)).trackSpacing(0).lineSpacing(0)
             } supplementaries: {
-                SectionSupplementary(ReviewView.self, kind: "unused", elementID: version) { _, _ in }
+                SectionSupplementary(version, kind: "unused", view: ReviewView.self) { _, _ in }
                     .refresh(when: .never)
             }
         }
@@ -195,7 +194,7 @@ import XCTest
                     }
                 } supplementaries: {
                     for kind in order {
-                        SectionSupplementary(ReviewView.self, kind: kind) { _, _ in }.refresh(when: .never)
+                        SectionSupplementary(kind: kind, view: ReviewView.self) { _, _ in }.refresh(when: .never)
                     }
                 }
             }
@@ -244,7 +243,7 @@ import XCTest
                     }
                 }
             } supplementaries: {
-                SectionSupplementary(ReviewView.self, kind: "header", elementID: version) { view, _ in
+                SectionSupplementary(version, kind: "header", view: ReviewView.self) { view, _ in
                     view.value = version
                 }
             }
@@ -302,10 +301,10 @@ import XCTest
                     return layout
                 }
             } supplementaries: {
-                SectionSupplementary(ReviewView.self, kind: "header", elementID: header) { view, _ in
+                SectionSupplementary(header, kind: "header", view: ReviewView.self) { view, _ in
                     view.value = header
                 }
-                SectionSupplementary(ReviewView.self, kind: "unused", elementID: unused) { _, _ in }
+                SectionSupplementary(unused, kind: "unused", view: ReviewView.self) { _, _ in }
             }
         }
         await f.adapter.apply(transaction: .disabled) { section(header: 0, unused: 0) }
@@ -348,7 +347,7 @@ import XCTest
                         geometry
                     }
                 } supplementaries: {
-                    SectionSupplementary(ReviewView.self, kind: "header", elementID: version) { view, _ in
+                    SectionSupplementary(version, kind: "header", view: ReviewView.self) { view, _ in
                         view.value = version
                     }
                 }
@@ -401,11 +400,11 @@ import XCTest
                 }
             } supplementaries: {
                 if version == 0 {
-                    SectionSupplementary(ReviewView.self, kind: "badge", elementID: 0) { view, _ in
+                    SectionSupplementary(0, kind: "badge", view: ReviewView.self) { view, _ in
                         view.value = version
                     }
                 } else {
-                    SectionSupplementary(OtherReviewView.self, kind: "badge", elementID: 0) { view, _ in
+                    SectionSupplementary(0, kind: "badge", view: OtherReviewView.self) { view, _ in
                         view.value = version
                     }
                 }
@@ -422,10 +421,12 @@ import XCTest
         let address = try XCTUnwrap(f.adapter.supplementaryElement(ofKind: "badge", at: secondPath))
         XCTAssertEqual(address.indexPath, secondPath)
         XCTAssertEqual(address.elementKind, "badge")
-        XCTAssertEqual(f.adapter.reconfigureVisibleSupplementaries(ofKind: "badge", forRowID: 7, in: 0), 1)
+        let refreshed = await f.adapter.refresh(.supplementary(kind: "badge", forRowID: 7), in: 0, scope: .visible)
+        XCTAssertEqual(refreshed.refreshMetrics.visibleReconfiguredSupplementaryCount, 1)
         XCTAssertEqual(first.value, -1)
         XCTAssertEqual(second.value, 0)
-        XCTAssertEqual(f.adapter.reconfigureVisibleSupplementaries(ofKind: "badge", forRowID: 99, in: 0), 0)
+        let missing = await f.adapter.refresh(.supplementary(kind: "badge", forRowID: 99), in: 0, scope: .visible)
+        XCTAssertEqual(missing.matchedTargetCount, 0)
         let replacement = await f.adapter.apply(transaction: .disabled) { section(1) }
         f.collection.layoutIfNeeded()
         XCTAssertEqual(replacement.refreshMetrics.reloadedSectionCount, 1)
@@ -459,7 +460,7 @@ import XCTest
                         ).pinToVisibleBounds()
                     }
                 } supplementaries: {
-                    SectionSupplementary(ReviewView.self, kind: "header", elementID: version) { view, _ in
+                    SectionSupplementary(version, kind: "header", view: ReviewView.self) { view, _ in
                         view.value = version
                     }
                 }.selectionMode(.multiple)
@@ -514,7 +515,7 @@ import XCTest
                         alignment: .top)
                 }
             } supplementaries: {
-                SectionSupplementary(ReviewView.self, kind: "header", elementID: version) { view, _ in
+                SectionSupplementary(version, kind: "header", view: ReviewView.self) { view, _ in
                     view.value = version
                 }
             }.selectionMode(.single)
@@ -552,8 +553,8 @@ import XCTest
     ) async throws {
         let f = ReviewFixture()
         defer { f.close() }
-        func section(_ id: Int, stage: Int, refreshID: Int = 0) -> ListSection<Int> {
-            ListSection(id) {
+        func section(_ sectionID: Int, stage: Int, id: Int = 0) -> ListSection<Int> {
+            ListSection(sectionID) {
                 for row in 0..<30 {
                     Row(row, model: row, cell: ReviewCell.self) { cell, value, _ in
                         cell.value = value
@@ -570,17 +571,16 @@ import XCTest
                 }
             } supplementaries: {
                 if changesType && stage % 2 == 1 {
-                    SectionSupplementary(OtherReviewView.self, kind: "header", elementID: 0) { view, _ in
-                        view.value = refreshID
+                    SectionSupplementary(0, kind: "header", view: OtherReviewView.self) { view, _ in
+                        view.value = id
                     }
-                    .refreshID(refreshID).refresh(when: .refreshIDChanges)
+                    .refresh(id: id, when: .idChanges)
                 } else {
                     SectionSupplementary(
-                        ReviewView.self, kind: "header", elementID: changesType ? 0 : stage
-                    ) {
-                        view, _ in view.value = refreshID
+                        changesType ? 0 : stage, kind: "header", view: ReviewView.self) {
+                        view, _ in view.value = id
                     }
-                    .refreshID(refreshID).refresh(when: .refreshIDChanges)
+                    .refresh(id: id, when: .idChanges)
                 }
             }.selectionMode(.single)
         }
@@ -658,7 +658,7 @@ import XCTest
         let refresh = await f.adapter.apply(
             transaction: .init(animation: animated ? .enabled : .disabled)
         ) {
-            section(0, stage: 1, refreshID: 1)
+            section(0, stage: 1, id: 1)
             section(1, stage: 0)
         }
         f.collection.layoutIfNeeded()
@@ -706,7 +706,7 @@ import XCTest
                             alignment: .top)
                     }
             } supplementaries: {
-                SectionSupplementary(ReviewView.self, kind: "header", elementID: version) { view, _ in
+                SectionSupplementary(version, kind: "header", view: ReviewView.self) { view, _ in
                     view.value = version
                 }
             }
@@ -798,11 +798,11 @@ import XCTest
                 }
             } supplementaries: {
                 if version == 0 {
-                    SectionSupplementary(ReviewView.self, kind: "header", elementID: 0) { view, _ in
+                    SectionSupplementary(0, kind: "header", view: ReviewView.self) { view, _ in
                         view.value = version
                     }
                 } else {
-                    SectionSupplementary(OtherReviewView.self, kind: "header", elementID: 0) { view, _ in
+                    SectionSupplementary(0, kind: "header", view: OtherReviewView.self) { view, _ in
                         view.value = version
                     }
                 }
@@ -830,7 +830,7 @@ import XCTest
 }
 
 @MainActor private final class ReviewFixture {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+    let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
     let collection: UICollectionView
     let adapter: CollectionListAdapter<Int>
     init() {
@@ -875,9 +875,9 @@ private final class OtherReviewView: ReviewView {}
             alignment: .top)
         }
     } supplementaries: {
-      SectionSupplementary(ReviewView.self, kind: "header", elementID: 0) { view, _ in view.value = version
+      SectionSupplementary(0, kind: "header", view: ReviewView.self) { view, _ in view.value = version
       }
-      .refreshID(version).refresh(when: .refreshIDChanges, action: .reloadSection)
+      .refresh(id: version, when: .idChanges, action: .reload)
     }
   }
   private func vertical() -> ListSection<Int> {
@@ -916,10 +916,10 @@ private final class OtherReviewView: ReviewView {}
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
     XCTAssertFalse(f.collection.indexPathsForVisibleItems.contains { $0.section == 0 })
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.setContentOffset(.zero, animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     await Task.yield()
     f.collection.layoutIfNeeded()
     XCTAssertEqual(try XCTUnwrap(inner(f.collection)).contentOffset.x, 600, accuracy: 1)
@@ -931,7 +931,7 @@ private final class OtherReviewView: ReviewView {}
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
     XCTAssertFalse(f.collection.indexPathsForVisibleItems.contains { $0.section == 0 })
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.setContentOffset(.zero, animated: false)
     f.collection.layoutIfNeeded()
     let restored = expectation(description: "deferred restoration turn")
@@ -946,14 +946,14 @@ private final class OtherReviewView: ReviewView {}
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.setContentOffset(.zero, animated: false)
     f.collection.layoutIfNeeded()
     let restored = expectation(description: "deferred restoration turn")
     DispatchQueue.main.async { restored.fulfill() }
     await fulfillment(of: [restored], timeout: 3)
     XCTAssertEqual(try XCTUnwrap(inner(f.collection)).contentOffset.x, 600, accuracy: 1)
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.layoutIfNeeded()
     XCTAssertEqual(try XCTUnwrap(inner(f.collection)).contentOffset.x, 600, accuracy: 1)
   }
@@ -963,7 +963,7 @@ private final class OtherReviewView: ReviewView {}
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.setContentOffset(.zero, animated: false)
     f.collection.layoutIfNeeded()
     await f.adapter.apply(transaction: .disabled) {
@@ -979,7 +979,7 @@ private final class OtherReviewView: ReviewView {}
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.setContentOffset(.zero, animated: false)
     f.collection.layoutIfNeeded()
     let restored = expectation(description: "restoration finished")
@@ -989,7 +989,7 @@ private final class OtherReviewView: ReviewView {}
     XCTAssertEqual(scroll.contentOffset.x, 600, accuracy: 1)
     scroll.setContentOffset(CGPoint(x: 900, y: scroll.contentOffset.y), animated: false)
     scroll.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.layoutIfNeeded()
     XCTAssertEqual(try XCTUnwrap(inner(f.collection)).contentOffset.x, 900, accuracy: 1)
   }
@@ -999,7 +999,7 @@ private final class OtherReviewView: ReviewView {}
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     await f.adapter.apply(transaction: .disabled) { vertical() }
     await f.adapter.apply(transaction: .disabled) {
       horizontal(0)
@@ -1056,10 +1056,10 @@ extension OrthogonalRefreshRegressionTests {
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.setContentOffset(.zero, animated: false)
     f.collection.layoutIfNeeded()
-    XCTAssertTrue(f.adapter.scrollToLastItem(in: 0, at: .right, animated: false))
+    XCTAssertTrue(f.adapter.scrollToLastRow(in: 0, at: .right, animated: false))
     f.collection.layoutIfNeeded()
     let immediate = try XCTUnwrap(inner(f.collection)).contentOffset.x
     XCTAssertGreaterThan(immediate, 2000)
@@ -1074,13 +1074,13 @@ extension OrthogonalRefreshRegressionTests {
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     f.collection.setContentOffset(.zero, animated: false)
     f.collection.layoutIfNeeded()
     let restored = expectation(description: "pending restoration executed")
     DispatchQueue.main.async { restored.fulfill() }
     await fulfillment(of: [restored], timeout: 3)
-    XCTAssertTrue(f.adapter.scrollToLastItem(in: 0, at: .right, animated: false))
+    XCTAssertTrue(f.adapter.scrollToLastRow(in: 0, at: .right, animated: false))
     f.collection.layoutIfNeeded()
     let immediate = try XCTUnwrap(inner(f.collection)).contentOffset.x
     XCTAssertGreaterThan(immediate, 2000)
@@ -1093,7 +1093,7 @@ extension OrthogonalRefreshRegressionTests {
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     await f.adapter.apply(
       transaction: .disabled.scrollBehavior(.scrollTo(ListScrollTarget(999), position: .bottom))
     ) {
@@ -1110,21 +1110,21 @@ extension OrthogonalRefreshRegressionTests {
 }
 
 extension OrthogonalRefreshRegressionTests {
-  func testMissingLastItemTargetsKeepPendingOffset() async throws {
+  func testMissingLastRowTargetsKeepPendingOffset() async throws {
     for useTransaction in [false, true] {
       let f = ReviewFixture()
       defer { f.close() }
       try await seed(f)
       f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
       f.collection.layoutIfNeeded()
-      _ = await f.adapter.reloadSections([0], transaction: .disabled)
+      _ = await f.adapter.refresh(.section(0), transaction: .disabled)
       if useTransaction {
         await f.adapter.apply(transaction: .disabled.scrollBehavior(.scrollToLast(in: 999))) {
           horizontal(0)
           vertical()
         }
       } else {
-        XCTAssertFalse(f.adapter.scrollToLastItem(in: 999, animated: false))
+        XCTAssertFalse(f.adapter.scrollToLastRow(in: 999, animated: false))
       }
       f.collection.setContentOffset(.zero, animated: false)
       f.collection.layoutIfNeeded()
@@ -1140,7 +1140,7 @@ extension OrthogonalRefreshRegressionTests {
     try await seed(f)
     f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
     f.collection.layoutIfNeeded()
-    _ = await f.adapter.reloadSections([0], transaction: .disabled)
+    _ = await f.adapter.refresh(.section(0), transaction: .disabled)
     await f.adapter.apply(
       transaction: .disabled.scrollBehavior(.scrollToLast(in: 0, position: .nearest))
     ) {
@@ -1162,14 +1162,14 @@ extension OrthogonalRefreshRegressionTests {
       try await seed(f)
       f.collection.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
       f.collection.layoutIfNeeded()
-      _ = await f.adapter.reloadSections([0], transaction: .disabled)
+      _ = await f.adapter.refresh(.section(0), transaction: .disabled)
       if useTransaction {
         await f.adapter.apply(transaction: .disabled.scrollBehavior(.scrollToLast(in: 1))) {
           horizontal(0)
           vertical()
         }
       } else {
-        XCTAssertTrue(f.adapter.scrollToLastItem(in: 1, animated: false))
+        XCTAssertTrue(f.adapter.scrollToLastRow(in: 1, animated: false))
       }
       f.collection.setContentOffset(.zero, animated: false)
       f.collection.layoutIfNeeded()
@@ -1185,8 +1185,8 @@ extension OrthogonalRefreshRegressionTests {
     func testScrollDuringSectionReloadKeepsLatestOffset() async throws {
         let f = ReviewFixture(); defer { f.close() }; try await seed(f)
         let done = expectation(description: "reload finishes")
-        f.adapter.reloadSections([0], transaction: .disabled, completion: { _ in done.fulfill() })
-        XCTAssertTrue(f.adapter.scrollToLastItem(in: 0, at: .right, animated: false))
+        f.adapter.refresh(.section(0), transaction: .disabled, completion: { _ in done.fulfill() })
+        XCTAssertTrue(f.adapter.scrollToLastRow(in: 0, at: .right, animated: false))
         f.collection.layoutIfNeeded()
         let scrolled = try XCTUnwrap(inner(f.collection)).contentOffset.x
         XCTAssertGreaterThan(scrolled, 2000)
@@ -1199,7 +1199,7 @@ extension OrthogonalRefreshRegressionTests {
         f.adapter.apply(transaction: .disabled, completion: { _ in done.fulfill() }) {
             horizontal(1); vertical()
         }
-        XCTAssertTrue(f.adapter.scrollToLastItem(in: 0, at: .right, animated: false))
+        XCTAssertTrue(f.adapter.scrollToLastRow(in: 0, at: .right, animated: false))
         f.collection.layoutIfNeeded()
         let scrolled = try XCTUnwrap(inner(f.collection)).contentOffset.x
         XCTAssertGreaterThan(scrolled, 2000)
@@ -1210,8 +1210,8 @@ extension OrthogonalRefreshRegressionTests {
         let f = ReviewFixture(); defer { f.close() }; try await seed(f)
         let done = expectation(description: "reload and explicit scroll finish")
         var scrolled: CGFloat = 0
-        f.adapter.reloadSections([0], transaction: .disabled, completion: { _ in
-            XCTAssertTrue(f.adapter.scrollToLastItem(in: 0, at: .right, animated: false))
+        f.adapter.refresh(.section(0), transaction: .disabled, completion: { _ in
+            XCTAssertTrue(f.adapter.scrollToLastRow(in: 0, at: .right, animated: false))
             f.collection.layoutIfNeeded()
             scrolled = self.inner(f.collection)?.contentOffset.x ?? 0
             done.fulfill()
@@ -1257,9 +1257,9 @@ extension OrthogonalRefreshRegressionTests {
                     horizontal(1); horizontal(1, id: 2)
                 }
             } else {
-                f.adapter.reloadSections([0, 2], transaction: .disabled, completion: { _ in done.fulfill() })
+                f.adapter.refresh([.section(0), .section(2)], transaction: .disabled, completion: { _ in done.fulfill() })
             }
-            XCTAssertTrue(f.adapter.scrollToLastItem(in: 0, at: .right, animated: false))
+            XCTAssertTrue(f.adapter.scrollToLastRow(in: 0, at: .right, animated: false))
             f.collection.layoutIfNeeded()
             let targetOffset = try scroll(in: 0).contentOffset.x
             XCTAssertGreaterThan(targetOffset, 2000)
@@ -1269,7 +1269,7 @@ extension OrthogonalRefreshRegressionTests {
             XCTAssertEqual(try scroll(in: 0).contentOffset.x, targetOffset, accuracy: 1)
             XCTAssertEqual(try scroll(in: 1).contentOffset.x, 300, accuracy: 1)
             // A later capture must still preserve the new explicit position.
-            _ = await f.adapter.reloadSections([0, 2], transaction: .disabled)
+            _ = await f.adapter.refresh([.section(0), .section(2)], transaction: .disabled)
             XCTAssertEqual(try scroll(in: 0).contentOffset.x, targetOffset, accuracy: 1)
             XCTAssertEqual(try scroll(in: 1).contentOffset.x, 300, accuracy: 1)
         }
@@ -1288,10 +1288,10 @@ extension OrthogonalRefreshRegressionTests {
                     horizontal(1); vertical(); ListSection(2) {}
                 }
             } else {
-                f.adapter.reloadSections([0], transaction: .disabled, completion: { _ in done.fulfill() })
+                f.adapter.refresh(.section(0), transaction: .disabled, completion: { _ in done.fulfill() })
             }
-            XCTAssertFalse(f.adapter.scrollToLastItem(in: 999, animated: false))
-            XCTAssertFalse(f.adapter.scrollToLastItem(in: 2, animated: false))
+            XCTAssertFalse(f.adapter.scrollToLastRow(in: 999, animated: false))
+            XCTAssertFalse(f.adapter.scrollToLastRow(in: 2, animated: false))
             // Restoration must actually run, rather than merely leave an unchanged offset.
             try XCTUnwrap(inner(f.collection)).setContentOffset(.zero, animated: false)
             await fulfillment(of: [done], timeout: 3)

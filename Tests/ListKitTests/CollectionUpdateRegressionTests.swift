@@ -106,7 +106,7 @@ final class CollectionUpdateRegressionTests: XCTestCase {
             }
             adapter.collectionView(view, didSelectItemAt: path)
             let done = expectation(description: "later reload finishes")
-            adapter.reloadAll(transaction: serial, transition: .identity) { _ in done.fulfill() }
+            adapter.refresh(.all, transaction: serial, transition: .identity) { _ in done.fulfill() }
             await fulfillment(of: [done], timeout: 5)
             XCTAssertEqual(notifications, 1)
             XCTAssertEqual(source.snapshot().sectionIdentifiers, [AnyListID(removeSection ? 1 : 0)])
@@ -149,7 +149,7 @@ final class CollectionUpdateRegressionTests: XCTestCase {
             XCTAssertEqual(selectedIDs, ["leaf"])
             XCTAssertEqual(view.indexPathsForSelectedItems, [path])
 
-            await adapter.reloadAll(transaction: .disabled, transition: .identity)
+            await adapter.refresh(.all, transaction: .disabled, transition: .identity)
             XCTAssertEqual(view.indexPathsForSelectedItems, [path])
             XCTAssertEqual(expansionChanges, 0)
         }
@@ -185,14 +185,14 @@ final class CollectionUpdateRegressionTests: XCTestCase {
         }
         adapter.collectionView(view, didSelectItemAt: parentPath)
         let completed = expectation(description: "queue resumes after stale outline request")
-        adapter.reloadAll(transaction: serial, transition: .identity) { _ in completed.fulfill() }
+        adapter.refresh(.all, transaction: serial, transition: .identity) { _ in completed.fulfill() }
         await fulfillment(of: [completed], timeout: 5)
         XCTAssertEqual(expansionChanges, 1)
         XCTAssertEqual(source.snapshot(for: AnyListID(0)).items.map { $0.rowID.typed(String.self) }, ["parent"])
         XCTAssertFalse(adapter.isApplyingSnapshot)
     }
 
-    func testQueuedReloadDataWaitsForUIKitBeforeFollowingReloadAll() async {
+    func testQueuedReloadDataWaitsForUIKitBeforeFollowingFullRefresh() async {
         let view = PendingCollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
         let adapter = CollectionListAdapter<Int>(collectionView: view)
         let serial = ListTransaction.disabled.updatePolicy(.serial)
@@ -205,7 +205,7 @@ final class CollectionUpdateRegressionTests: XCTestCase {
             XCTAssertFalse(view.holdUpdates)
             applied.fulfill()
         }) { ListSection(1) {} }
-        adapter.reloadAll(transaction: serial, transition: .identity) { summary in
+        adapter.refresh(.all, transaction: serial, transition: .identity) { summary in
             XCTAssertEqual(summary.animation.completionState, .completed)
             XCTAssertEqual(adapter.sectionIdentifier(at: 0), 1)
             reloaded.fulfill()
@@ -232,7 +232,7 @@ final class CollectionUpdateRegressionTests: XCTestCase {
                 outer.fulfill()
             }) {
                 ListSection(0) {}.supplementaries {
-                    SectionSupplementary(ProviderSupplementary("badge", view: UICollectionReusableView.self, register: { _ in
+                    SectionSupplementary(ProviderSupplementary(kind: "badge", view: UICollectionReusableView.self, register: { _ in
                         let submitted = adapter.apply(transaction: transaction, completion: { summary in
                             XCTAssertEqual(summary.animation.completionState, .completed)
                             inner.fulfill()
@@ -254,7 +254,7 @@ final class CollectionUpdateRegressionTests: XCTestCase {
                 collectionViewLayout: UICollectionViewFlowLayout())
             let controller = UIViewController()
             controller.view = view
-            let window = UIWindow(frame: view.bounds)
+            let window = makeTestWindow(frame: view.bounds)
             window.rootViewController = controller
             window.isHidden = false
             defer { window.isHidden = true }
@@ -336,7 +336,7 @@ final class CollectionUpdateRegressionTests: XCTestCase {
         XCTAssertEqual(prefetched, ["sibling"])
 
         adapter.collectionView(view, didSelectItemAt: first)
-        await adapter.reloadAll(transaction: .disabled, transition: .identity)
+        await adapter.refresh(.all, transaction: .disabled, transition: .identity)
         XCTAssertEqual(adapter.rowIdentifier(at: second, as: String.self), "child")
         XCTAssertEqual(adapter.indexPath(for: child), second)
         XCTAssertEqual(adapter.indexPath(for: sibling), IndexPath(item: 2, section: 0))
@@ -350,7 +350,7 @@ final class CollectionUpdateRegressionTests: XCTestCase {
         let parent = try XCTUnwrap(source.itemIdentifier(for: first))
         XCTAssertEqual(adapter.makeOutlineInteractionHandlers().shouldCollapseItem?(parent), false)
         await fulfillment(of: [collapsed], timeout: 5)
-        await adapter.reloadAll(transaction: .disabled, transition: .identity)
+        await adapter.refresh(.all, transaction: .disabled, transition: .identity)
         XCTAssertEqual(adapter.rowIdentifier(at: second, as: String.self), "sibling")
         XCTAssertNil(adapter.indexPath(for: child))
     }

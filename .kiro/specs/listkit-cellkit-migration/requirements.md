@@ -13,13 +13,13 @@
 
 ## Requirement 2: 按 ListKit 最佳模式重建列表
 
-**User Story:** 作为页面开发者，我希望页面在数据变化后 rebuild ListKit 描述树，由 identity、refreshID 和 refresh policy 决定 diff 与刷新。
+**User Story:** 作为页面开发者，我希望页面在数据变化后 rebuild ListKit 描述树，由 identity、`refreshRule.id` 和 refresh policy 决定 diff 与刷新。
 
 ### Acceptance Criteria
 
 - WHEN 旧页面使用 `CollectionViewController` THE SYSTEM SHALL 改为显式持有 `CollectionListAdapter<Section>`。
 - WHEN 旧页面使用 `CollectionViewSectionType` THE SYSTEM SHALL 改为 `ListSection` DSL。
-- WHEN 行数据变化 THE SYSTEM SHALL 使用稳定 row identity 和必要的 `refreshID`。
+- WHEN 行数据变化 THE SYSTEM SHALL 使用稳定 row identity 和必要的 `refreshRule.id`。
 - WHEN cell 或 supplementary 内部按钮触发自定义动作 THE SYSTEM SHALL 通过 ListKit context/event 或 Row 选择回调转发到调用方。
 
 ## Requirement 3: 迁移旧 item 模型

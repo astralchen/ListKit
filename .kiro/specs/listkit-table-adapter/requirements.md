@@ -27,7 +27,7 @@
 #### Acceptance Criteria
 
 - WHEN 构建 table row identity THE SYSTEM SHALL 复用 `AnyListID` 和 `AnyListIdentity`。
-- WHEN 判断内容刷新 THE SYSTEM SHALL 复用 `refreshID`、`ListRowRefreshRule` 和 `ListSupplementaryRefreshRule` 语义。
+- WHEN 判断内容刷新 THE SYSTEM SHALL 复用 `refreshRule.id` 和 `ListRefreshRule` 语义。
 - WHEN 发现重复 section/row/header/footer identity THE SYSTEM SHALL 复用 ListKit diagnostics 风格，在 diffable apply 前给出清晰问题。
 - WHEN apply 完成 THE SYSTEM SHALL 输出与 `ListApplySummary` 等价的 insert/delete/keep/snapshotRefresh/visibleRefresh 统计。
 - WHEN row/header/footer 发送自定义事件 THE SYSTEM SHALL 复用 `ListEvent` 类型约束。
@@ -41,7 +41,7 @@
 - WHEN 页面调用 `apply` THE SYSTEM SHALL 支持 builder、section array、completion、refresh strategy、完整 options overload。
 - WHEN apply 返回结果 THE SYSTEM SHALL 支持读取 summary 并链式绑定事件。
 - WHEN 页面按 section index 查询 THE SYSTEM SHALL 提供 `sectionIdentifier(at:)`。
-- WHEN 页面按 section id 查询数量 THE SYSTEM SHALL 提供 `rowCount(in:)` 或等价 `itemCount(in:)`。
+- WHEN 页面按 section id 查询数量 THE SYSTEM SHALL 提供 `rowCount(in:)`。
 - WHEN 页面按 row id 查询位置 THE SYSTEM SHALL 提供 `indexPaths(forRowID:in:)`。
 - WHEN 页面需要滚动到底 THE SYSTEM SHALL 提供 `scrollToLastRow(in:at:animated:)`。
 
@@ -63,9 +63,9 @@
 #### Acceptance Criteria
 
 - WHEN `TableRow` identity 变化 THE SYSTEM SHALL 交给 UITableView diffable data source 执行插入/删除。
-- WHEN identity 不变且 `refreshID` 变化 THE SYSTEM SHALL 按节点 refresh rule 执行 reload/reconfigure 等价行为。
-- WHEN 只需要轻量更新可见 Cell THE SYSTEM SHALL 提供 `reconfigureRows(..., scope: .visible, layout: .none)`。
-- WHEN 保留 Cell 但需要重新量高 THE SYSTEM SHALL 提供 `reconfigureRows(..., layout: .invalidate)`；WHEN 需要完整配置路径 THE SYSTEM SHALL 提供 `reloadRows(...)`。
+- WHEN identity 不变且 `refreshRule.id` 变化 THE SYSTEM SHALL 按节点 refresh rule 执行 reload/reconfigure 等价行为。
+- WHEN 只需要轻量更新可见 Cell THE SYSTEM SHALL 提供 `refresh(.row(id), scope: .visible)`。
+- WHEN 保留 Cell 但需要重新量高 THE SYSTEM SHALL 提供 `refresh(.row(id), action: .reconfigure(layout: .invalidate))`；WHEN 需要完整配置路径 THE SYSTEM SHALL 提供 `refresh(.row(id), action: .reload)`。
 - WHEN 使用 `.automatic + .visible` THE SYSTEM SHALL 在 apply completion 后直接重配仍可见的 kept row。
 
 ### Requirement 6: Header 和 Footer
@@ -78,7 +78,7 @@
 - WHEN section 需要 footer THE SYSTEM SHALL 支持 `TableFooter` builder。
 - WHEN header/footer 使用 `UITableViewHeaderFooterView` THE SYSTEM SHALL 支持自动注册和类型安全 dequeue。
 - WHEN header/footer 需要高度 THE SYSTEM SHALL 支持 fixed、automatic 和 estimated height 描述。
-- WHEN header/footer 内容变化 THE SYSTEM SHALL 支持 `refreshID` 和 `ListSupplementaryRefreshRule`。
+- WHEN header/footer 内容变化 THE SYSTEM SHALL 支持 `refreshRule.id` 和 `ListRefreshRule`。
 
 ### Requirement 7: Selection、Display 和 Prefetch
 
@@ -101,7 +101,7 @@
 - WHEN section 声明固定行高 THE SYSTEM SHALL 在 `heightForRowAt` 返回固定值。
 - WHEN section 声明自动行高 THE SYSTEM SHALL 返回 `UITableView.automaticDimension`。
 - WHEN section 声明估算行高 THE SYSTEM SHALL 对该分区所有行在 `estimatedHeightForRowAt` 返回估算值，在 `heightForRowAt` 返回 `UITableView.automaticDimension`。
-- WHEN section 通过 `rowHeight` 闭包配置行高 THE SYSTEM SHALL 用稳定行 ID 为每行求值，并将结果用于实际行高与估算行高。再次提交时按已有行的结果变化触发重新测量。`reloadAll` 须在重载前为当前行重新求值，行高闭包中的同步 `apply` 按更新策略入队。
+- WHEN section 通过 `rowHeight` 闭包配置行高 THE SYSTEM SHALL 用稳定行 ID 为每行求值，并将结果用于实际行高与估算行高。再次提交时按已有行的结果变化触发重新测量。`refresh(.all)` 须在重载前为当前行重新求值，行高闭包中的同步 `apply` 按更新策略入队。
 - WHEN section header/footer 声明高度 THE SYSTEM SHALL 转发到对应 delegate 方法。
 - WHEN section 省略行高 THE SYSTEM SHALL 分别查询外部 delegate 的行高和估算行高方法，再回退到 table view 对应属性。
 

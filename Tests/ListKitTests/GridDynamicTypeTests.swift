@@ -26,7 +26,7 @@ final class GridDynamicTypeTests: XCTestCase {
                     }
             } supplementaries: {
                 if badges {
-                    SectionSupplementary(UICollectionReusableView.self, kind: "badge", elementID: 0) { _, _ in }
+                    SectionSupplementary(0, kind: "badge", view: UICollectionReusableView.self) { _, _ in }
                 }
             }], transaction: .disabled)
             f.render()
@@ -69,10 +69,6 @@ private final class DynamicGridCell: UICollectionViewCell {
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        label.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-    }
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
         let value = attributes.copy() as! UICollectionViewLayoutAttributes
         value.size.height = ceil(contentView.systemLayoutSizeFitting(

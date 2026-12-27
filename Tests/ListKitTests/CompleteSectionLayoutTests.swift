@@ -13,12 +13,12 @@ import XCTest
         )
     }
     func content(_ kind: String, id: String? = nil, version: Int = 0)
-    -> ListSectionSupplementary<Int>
+    -> ListSectionSupplementary<Int, UICollectionReusableView>
     {
         let contentID = id ?? kind
-        return SectionSupplementary(UICollectionReusableView.self, kind: kind, elementID: contentID) {
+        return SectionSupplementary(contentID, kind: kind, view: UICollectionReusableView.self) {
             _, _ in
-        }.refreshID(version)
+        }.refresh(id: version)
     }
     func testValueCopyAndRepeatedModifiersReplaceCollections() {
         let base = GridLayout(tracks: 2).boundarySupplementaries { boundary(title) }
@@ -36,8 +36,8 @@ import XCTest
             content(title)
         }
         let replaced = section.layout { GridLayout(tracks: 1).itemMainAxisSize(.estimated(44)).trackSpacing(0).lineSpacing(0) }
-        XCTAssertTrue(replaced.layoutSource.options!.boundaries.isEmpty)
-        XCTAssertNil(replaced.layoutSource.options!.decorations)
+        XCTAssertTrue(replaced.layout.options!.boundaries.isEmpty)
+        XCTAssertNil(replaced.layout.options!.decorations)
     }
     func testMissingContentAndWhenPresent() {
         let required = ListSection(0) {
@@ -245,7 +245,7 @@ import XCTest
 extension CompleteSectionLayoutTests {
     func testRenderedDecorationAndBoundaryMatrixAndPinning() async throws {
         for width in [CGFloat(240), 390, 768] {
-            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 400))
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: width, height: 400))
             let controller = UIViewController()
             window.rootViewController = controller
             window.makeKeyAndVisible()
@@ -354,7 +354,7 @@ extension CompleteSectionLayoutTests {
     }
 
     func testRealBoundaryCollectionAndEnvironmentChanges() async throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -453,8 +453,8 @@ extension CompleteSectionLayoutTests {
 
 extension CompleteSectionLayoutTests {
     func testOptionalSupplementaryExpressionsComposeWithRequiredContent() {
-        let present: ListSectionSupplementary<Int>? = content(title)
-        let absent: ListSectionSupplementary<Int>? = nil
+        let present: ListSectionSupplementary<Int, UICollectionReusableView>? = content(title)
+        let absent: ListSectionSupplementary<Int, UICollectionReusableView>? = nil
         let section = ListSection(0) {
         } supplementaries: {
             present
@@ -468,7 +468,7 @@ extension CompleteSectionLayoutTests {
     func testNativeListOptionalItemRulesAgreeAcrossLayoutSources() async {
         for environmentDriven in [false, true] {
             for present in [false, true] {
-                let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+                let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
                 let controller = UIViewController()
                 window.rootViewController = controller
                 window.makeKeyAndVisible()
@@ -566,7 +566,7 @@ extension CompleteSectionLayoutTests {
 
     func testRenderedDecorationTypeReplacementAndBoundaryDecorationRemoval() async throws {
         for width in [CGFloat(240), 390, 768] {
-            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 400))
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: width, height: 400))
             let controller = UIViewController()
             window.rootViewController = controller
             window.makeKeyAndVisible()
@@ -1054,7 +1054,7 @@ extension CompleteSectionLayoutTests {
     let adapter: CollectionListAdapter<Int>
     let layout: UICollectionViewCompositionalLayout
     init(width: CGFloat) {
-        window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 400))
+        window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: width, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -1272,7 +1272,7 @@ extension CompleteSectionLayoutTests {
             XCTAssertEqual(fixture.visible(ManualDecorationView.self).count, 1)
             for kind in [orangeKind, greenKind] {
                 let value = section(kind)
-                XCTAssertEqual(value.layoutSource, original.layoutSource)
+                XCTAssertEqual(value.layout, original.layout)
                 XCTAssertEqual(value.decorations[0].kind, original.decorations[0].kind)
                 let count = observedKinds.count
                 let generation = fixture.adapter.layoutInvalidationGeneration

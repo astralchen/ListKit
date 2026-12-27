@@ -4,29 +4,30 @@ import XCTest
 
 @MainActor
 final class TableLayoutTests: XCTestCase {
-    func testChainedHeaderAndFooterReplaceOnlyTheirOwnDeclaration() {
+    func testSupplementariesReplaceAndClearWithoutChangingTheLayoutOrTitle() {
         let layout = TableLayout().headerHeight(.estimated(48)).footerHeight(.fixed(44))
         let original = TableSection(0) {
             TableRow(0, model: (), cell: UITableViewCell.self) { _, _, _ in }
         } layout: {
             layout
-        } header: {
-            TableHeader(UITableViewHeaderFooterView.self, elementID: "original") { _, _ in }
-        } footer: {
-            TableFooter(UITableViewHeaderFooterView.self, elementID: "end") { _, _ in }
+        } supplementaries: {
+            TableHeader("original", view: UITableViewHeaderFooterView.self) { _, _ in }
+            TableFooter("end", view: UITableViewHeaderFooterView.self) { _, _ in }
         }
         .headerTitle("Messages")
 
-        let replacement = original.header {
-            TableHeader(UITableViewHeaderFooterView.self, elementID: "replacement") { _, _ in }
+        let replacement = original.supplementaries {
+            TableHeader("replacement", view: UITableViewHeaderFooterView.self) { _, _ in }
         }
         XCTAssertEqual(replacement.header?.identity.rowID.typed(String.self), "replacement")
         XCTAssertEqual(original.header?.identity.rowID.typed(String.self), "original")
-        XCTAssertEqual(replacement.footer?.identity, original.footer?.identity)
+        XCTAssertNil(replacement.footer)
+        XCTAssertEqual(original.supplementaries.map(\.kind), ["header", "footer"])
+        XCTAssertEqual(replacement.supplementaries.map(\.kind), ["header"])
         XCTAssertEqual(replacement.rows.first?.identity, original.rows.first?.identity)
         XCTAssertEqual(replacement.layout, layout)
 
-        let cleared = replacement.footer {}.header {}
+        let cleared = original.supplementaries {}
         XCTAssertNil(cleared.header)
         XCTAssertNil(cleared.footer)
         XCTAssertEqual(cleared.headerTitle, "Messages")
@@ -84,7 +85,7 @@ final class TableLayoutTests: XCTestCase {
             TableSection(0) {
                 TableRow("1", model: (), cell: UITableViewCell.self) { _, _, _ in }
                     .refresh(when: .never)
-                TableForEach(ids, id: \.self) { id in
+                ForEach(ids, id: \.self) { id in
                     TableRow(model: id, cell: UITableViewCell.self) { _, _, _ in }
                         .refresh(when: .never)
                 }
@@ -177,8 +178,8 @@ final class TableLayoutTests: XCTestCase {
         }
     }
 
-    func testReloadAllResolvesCurrentHeightsBeforeLayoutAndQueuesReentrantApply() async {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    func testFullRefreshResolvesCurrentHeightsBeforeLayoutAndQueuesReentrantApply() async {
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         let table = UITableView(frame: window.bounds)
         controller.view = table
@@ -216,7 +217,7 @@ final class TableLayoutTests: XCTestCase {
         XCTAssertEqual(resolvedIDs, [AnyListID(0), AnyListID(1)])
         resolvedIDs.removeAll()
         expanded = true
-        adapter.reloadAll(transaction: .disabled, transition: .identity) { summary in
+        adapter.refresh(.all, transaction: .disabled, transition: .identity) { summary in
             XCTAssertEqual(summary.animation.completionState, .completed)
             XCTAssertEqual(table.rectForRow(at: first).height, 80, accuracy: 1)
             XCTAssertEqual(adapter.tableView(table, heightForRowAt: first), 80)
@@ -229,7 +230,7 @@ final class TableLayoutTests: XCTestCase {
     }
 
     func testChangingResolvedHeightRemeasuresOnlyWhenTheRuleChanges() async {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         let table = UITableView(frame: window.bounds)
         controller.view = table
@@ -309,7 +310,7 @@ final class TableLayoutTests: XCTestCase {
             XCTAssertEqual(from, source)
             XCTAssertEqual(to, destination)
             callbacks.append("dataSource")
-            adapter.reloadAll(transaction: serial, transition: .identity) { _ in dataSourceReloaded.fulfill() }
+            adapter.refresh(.all, transaction: serial, transition: .identity) { _ in dataSourceReloaded.fulfill() }
             XCTAssertEqual(adapter.sectionIdentifier(at: to.section), 1)
         }
         adapter.tableDataSource = dataSource
@@ -318,7 +319,7 @@ final class TableLayoutTests: XCTestCase {
                 TableRow("divider", model: (), cell: UITableViewCell.self) { _, _, _ in }
                     .onMove { _, to in
                         callbacks.append("onMove")
-                        adapter.reloadAll(transaction: serial, transition: .identity) { _ in rowReloaded.fulfill() }
+                        adapter.refresh(.all, transaction: serial, transition: .identity) { _ in rowReloaded.fulfill() }
                         XCTAssertEqual(adapter.sectionIdentifier(at: to.section), 1)
                     }
             }
@@ -340,18 +341,18 @@ final class TableLayoutTests: XCTestCase {
         XCTAssertEqual(adapter.sectionIdentifier(at: 0), 2)
     }
 
-    func testQueuedReloadDataApplyWaitsForCrossSectionMoveBeforeReloadAll() async {
+    func testQueuedReloadDataApplyWaitsForCrossSectionMoveBeforeFullRefresh() async {
         let table = PendingMoveTableView()
         let adapter = TableListAdapter<Int>(tableView: table)
         let serial = ListTransaction.disabled.updatePolicy(.serial)
         let options = ListApplyOptions(transaction: serial, applicationMode: .reloadData)
         let applied = expectation(description: "reload-data apply completed")
-        let reloaded = expectation(description: "subsequent reloadAll completed")
+        let reloaded = expectation(description: "subsequent fullRefresh completed")
         await adapter.apply(transaction: serial) {
             TableSection(0) {
                 TableRow(7, model: (), cell: UITableViewCell.self) { _, _, _ in }
                     .onMove { _, _ in
-                        adapter.reloadAll(transaction: serial, transition: .identity) { summary in
+                        adapter.refresh(.all, transaction: serial, transition: .identity) { summary in
                             XCTAssertEqual(summary.animation.completionState, .completed)
                             XCTAssertEqual(adapter.sectionIdentifier(at: 0), 2)
                             reloaded.fulfill()
@@ -396,9 +397,9 @@ final class TableLayoutTests: XCTestCase {
                 TableSection(0) {
                     TableRow(0, model: (), cell: UITableViewCell.self) { _, _, _ in }
                 }
-                .footer {
+                .supplementaries {
                     if showFooter {
-                        TableFooter(UITableViewHeaderFooterView.self, elementID: "footer") { _, _ in }
+                        TableFooter("footer", view: UITableViewHeaderFooterView.self) { _, _ in }
                     }
                 }
                 .headerTitle("Messages")
@@ -430,7 +431,7 @@ final class TableLayoutTests: XCTestCase {
     }
 
     func testSystemTitleChangesUpdateVisibleText() async {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         let table = UITableView(frame: window.bounds, style: .plain)
         controller.view = table
@@ -476,7 +477,7 @@ final class TableLayoutTests: XCTestCase {
     }
 
     func testDelegateHeaderAndFooterMaskOnlyTheirOwnFallbackTitles() async throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         let table = UITableView(frame: window.bounds)
         controller.view = table
@@ -532,8 +533,10 @@ final class TableLayoutTests: XCTestCase {
         func render(_ title: String) async -> ListApplySummary {
             await adapter.apply(transaction: .disabled) {
                 TableSection(0) {}
-                    .header { TableHeader(UITableViewHeaderFooterView.self) { _, _ in } }
-                    .footer { TableFooter(UITableViewHeaderFooterView.self) { _, _ in } }
+                    .supplementaries {
+                        TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }
+                        TableFooter(view: UITableViewHeaderFooterView.self) { _, _ in }
+                    }
                     .headerTitle(title)
                     .footerTitle(title)
             }
@@ -544,7 +547,7 @@ final class TableLayoutTests: XCTestCase {
     }
 
     func testChangingOnlyLayoutRemeasuresExistingContent() async {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         let table = UITableView(frame: window.bounds)
         controller.view = table

@@ -169,15 +169,15 @@ import XCTest
 }
 
 extension RefreshCancellationRegressionTests {
-  private enum QueuedOperation { case row, section, reloadAll, mergedRow }
+  private enum QueuedOperation { case row, section, fullRefresh, mergedRow }
   func testCollectionCompletionCancelsRowRefreshBeforeCommit() async throws {
     try await checkCollectionQueuedCancellation(.row)
   }
   func testCollectionCompletionCancelsSectionReloadBeforeCommit() async throws {
     try await checkCollectionQueuedCancellation(.section)
   }
-  func testCollectionCompletionCancelsReloadAllBeforeCommit() async throws {
-    try await checkCollectionQueuedCancellation(.reloadAll)
+  func testCollectionCompletionCancelsFullRefreshBeforeCommit() async throws {
+    try await checkCollectionQueuedCancellation(.fullRefresh)
   }
   func testCollectionCompletionCancelsMergedRowSubscriberBeforeCommit() async throws {
     try await checkCollectionQueuedCancellation(.mergedRow)
@@ -199,23 +199,23 @@ extension RefreshCancellationRegressionTests {
     await fulfillment(of: [held], timeout: 3)
     let queuedStarted = expectation(description: "async request entered")
     var cancelledRefresh: ListRefreshSummary?
-    var cancelledApply: ListApplySummary?
     queued = Task { @MainActor in
       queuedStarted.fulfill()
       switch operation {
       case .row, .mergedRow:
-        let result = await adapter.reloadRows(
-          forRowID: 0,
+        let result = await adapter.refresh(
+          .row(0),
+          action: .reload,
           transaction: .disabled.updatePolicy(operation == .mergedRow ? .coalesceLatest : .serial))
         cancelledRefresh = result
         return result.animation.completionState
       case .section:
-        let result = await adapter.reloadSections([0], transaction: .disabled)
+        let result = await adapter.refresh(.section(0), transaction: .disabled)
         cancelledRefresh = result
         return result.animation.completionState
-      case .reloadAll:
-        let result = await adapter.reloadAll(transaction: .disabled)
-        cancelledApply = result
+      case .fullRefresh:
+        let result = await adapter.refresh(.all, transaction: .disabled)
+        cancelledRefresh = result
         return result.animation.completionState
       }
     }
@@ -225,8 +225,8 @@ extension RefreshCancellationRegressionTests {
     var survivorResult: ListRefreshSummary?
     // The merged case shares a target with the cancelled stronger action.
     // Other cases verify that removing the only subscriber still advances the queue.
-    adapter.reconfigureRows(
-      forRowID: 0, transaction: .disabled,
+    adapter.refresh(
+      .row(0), transaction: .disabled,
       completion: { result in
         survivorResult = result
         survivor.fulfill()
@@ -239,7 +239,6 @@ extension RefreshCancellationRegressionTests {
       XCTAssertEqual(cancelledRefresh.matchedTargetCount, 0)
       XCTAssertEqual(cancelledRefresh.refreshMetrics, ListRefreshMetrics())
     }
-    if let cancelledApply { XCTAssertEqual(cancelledApply.refreshMetrics, ListRefreshMetrics()) }
     let result = try XCTUnwrap(survivorResult)
     XCTAssertEqual(result.animation.completionState, .completed)
     XCTAssertEqual(result.refreshMetrics.snapshotReconfiguredRowCount, 1)
@@ -252,8 +251,8 @@ extension RefreshCancellationRegressionTests {
   func testTableCompletionCancelsSectionReloadBeforeCommit() async throws {
     try await checkTableQueuedCancellation(.section)
   }
-  func testTableCompletionCancelsReloadAllBeforeCommit() async throws {
-    try await checkTableQueuedCancellation(.reloadAll)
+  func testTableCompletionCancelsFullRefreshBeforeCommit() async throws {
+    try await checkTableQueuedCancellation(.fullRefresh)
   }
   func testTableCompletionCancelsMergedRowSubscriberBeforeCommit() async throws {
     try await checkTableQueuedCancellation(.mergedRow)
@@ -274,23 +273,23 @@ extension RefreshCancellationRegressionTests {
     await fulfillment(of: [held], timeout: 3)
     let queuedStarted = expectation(description: "async request entered")
     var cancelledRefresh: ListRefreshSummary?
-    var cancelledApply: ListApplySummary?
     queued = Task { @MainActor in
       queuedStarted.fulfill()
       switch operation {
       case .row, .mergedRow:
-        let result = await adapter.reloadRows(
-          forRowID: 0,
+        let result = await adapter.refresh(
+          .row(0),
+          action: .reload,
           transaction: .disabled.updatePolicy(operation == .mergedRow ? .coalesceLatest : .serial))
         cancelledRefresh = result
         return result.animation.completionState
       case .section:
-        let result = await adapter.reloadSections([0], transaction: .disabled)
+        let result = await adapter.refresh(.section(0), transaction: .disabled)
         cancelledRefresh = result
         return result.animation.completionState
-      case .reloadAll:
-        let result = await adapter.reloadAll(transaction: .disabled)
-        cancelledApply = result
+      case .fullRefresh:
+        let result = await adapter.refresh(.all, transaction: .disabled)
+        cancelledRefresh = result
         return result.animation.completionState
       }
     }
@@ -300,8 +299,8 @@ extension RefreshCancellationRegressionTests {
     var survivorResult: ListRefreshSummary?
     // The merged case shares a target with the cancelled stronger action.
     // Other cases verify that removing the only subscriber still advances the queue.
-    adapter.reconfigureRows(
-      forRowID: 0, transaction: .disabled,
+    adapter.refresh(
+      .row(0), transaction: .disabled,
       completion: { result in
         survivorResult = result
         survivor.fulfill()
@@ -314,7 +313,6 @@ extension RefreshCancellationRegressionTests {
       XCTAssertEqual(cancelledRefresh.matchedTargetCount, 0)
       XCTAssertEqual(cancelledRefresh.refreshMetrics, ListRefreshMetrics())
     }
-    if let cancelledApply { XCTAssertEqual(cancelledApply.refreshMetrics, ListRefreshMetrics()) }
     let result = try XCTUnwrap(survivorResult)
     XCTAssertEqual(result.animation.completionState, .completed)
     XCTAssertEqual(result.refreshMetrics.snapshotReconfiguredRowCount, 1)
@@ -334,7 +332,7 @@ extension RefreshCancellationRegressionTests {
     func section(_ version: Int) -> ListSection<Int> {
       ListSection(0) {
         Row(0, model: version, cell: UICollectionViewCell.self) { _, _, _ in }
-          .refreshID(version).refresh(when: .refreshIDChanges, scope: .allMatching)
+          .refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
     adapter.apply(
@@ -366,7 +364,7 @@ extension RefreshCancellationRegressionTests {
     func section(_ version: Int) -> TableSection<Int> {
       TableSection(0) {
         TableRow(0, model: version, cell: UITableViewCell.self) { _, _, _ in }
-          .refreshID(version).refresh(when: .refreshIDChanges, scope: .allMatching)
+          .refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
     adapter.apply(
@@ -401,8 +399,7 @@ extension RefreshCancellationRegressionTests {
     collection.onHeld = { held.fulfill() }
     func section(_ id: Int, version: Int = 0) -> ListSection<Int> {
       ListSection(id) {
-        Row(0, model: version, cell: UICollectionViewCell.self) { _, _, _ in }.refreshID(version)
-          .refresh(when: .refreshIDChanges, scope: .allMatching)
+        Row(0, model: version, cell: UICollectionViewCell.self) { _, _, _ in }.refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
 
@@ -442,8 +439,7 @@ extension RefreshCancellationRegressionTests {
     collection.onHeld = { held.fulfill() }
     func section(_ id: Int, version: Int = 0) -> ListSection<Int> {
       ListSection(id) {
-        Row(0, model: version, cell: UICollectionViewCell.self) { _, _, _ in }.refreshID(version)
-          .refresh(when: .refreshIDChanges, scope: .allMatching)
+        Row(0, model: version, cell: UICollectionViewCell.self) { _, _, _ in }.refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
 
@@ -483,8 +479,7 @@ extension RefreshCancellationRegressionTests {
     collection.onHeld = { held.fulfill() }
     func section(_ id: Int, version: Int = 0) -> ListSection<Int> {
       ListSection(id) {
-        Row(0, model: version, cell: UICollectionViewCell.self) { _, _, _ in }.refreshID(version)
-          .refresh(when: .refreshIDChanges, scope: .allMatching)
+        Row(0, model: version, cell: UICollectionViewCell.self) { _, _, _ in }.refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
 
@@ -502,15 +497,15 @@ extension RefreshCancellationRegressionTests {
     let entered = expectation(description: "async section subscriber enqueued")
     cancelled = Task { @MainActor in
       entered.fulfill()
-      return await adapter.reloadSections([0, 1], transaction: .disabled)
+      return await adapter.refresh([.section(0), .section(1)], transaction: .disabled)
     }
     await fulfillment(of: [entered], timeout: 3)
     var order: [Int] = []
     let done = expectation(description: "surviving and reentrant completions")
     done.expectedFulfillmentCount = 3
     done.assertForOverFulfill = true
-    adapter.reloadSections(
-      [1, 2], transaction: .disabled,
+    adapter.refresh(
+      [.section(1), .section(2)], transaction: .disabled,
       completion: { result in
         XCTAssertEqual(result.refreshMetrics.reloadedSectionCount, 2)
         order.append(1)
@@ -546,8 +541,7 @@ extension RefreshCancellationRegressionTests {
     table.onHeld = { held.fulfill() }
     func section(_ id: Int, version: Int = 0) -> TableSection<Int> {
       TableSection(id) {
-        TableRow(0, model: version, cell: UITableViewCell.self) { _, _, _ in }.refreshID(version)
-          .refresh(when: .refreshIDChanges, scope: .allMatching)
+        TableRow(0, model: version, cell: UITableViewCell.self) { _, _, _ in }.refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
 
@@ -586,8 +580,7 @@ extension RefreshCancellationRegressionTests {
     table.onHeld = { held.fulfill() }
     func section(_ id: Int, version: Int = 0) -> TableSection<Int> {
       TableSection(id) {
-        TableRow(0, model: version, cell: UITableViewCell.self) { _, _, _ in }.refreshID(version)
-          .refresh(when: .refreshIDChanges, scope: .allMatching)
+        TableRow(0, model: version, cell: UITableViewCell.self) { _, _, _ in }.refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
 
@@ -626,8 +619,7 @@ extension RefreshCancellationRegressionTests {
     table.onHeld = { held.fulfill() }
     func section(_ id: Int, version: Int = 0) -> TableSection<Int> {
       TableSection(id) {
-        TableRow(0, model: version, cell: UITableViewCell.self) { _, _, _ in }.refreshID(version)
-          .refresh(when: .refreshIDChanges, scope: .allMatching)
+        TableRow(0, model: version, cell: UITableViewCell.self) { _, _, _ in }.refresh(id: version, when: .idChanges, scope: .allMatching)
       }
     }
 
@@ -645,15 +637,15 @@ extension RefreshCancellationRegressionTests {
     let entered = expectation(description: "async section subscriber enqueued")
     cancelled = Task { @MainActor in
       entered.fulfill()
-      return await adapter.reloadSections([0, 1], transaction: .disabled)
+      return await adapter.refresh([.section(0), .section(1)], transaction: .disabled)
     }
     await fulfillment(of: [entered], timeout: 3)
     var order: [Int] = []
     let done = expectation(description: "surviving and reentrant completions")
     done.expectedFulfillmentCount = 3
     done.assertForOverFulfill = true
-    adapter.reloadSections(
-      [1, 2], transaction: .disabled,
+    adapter.refresh(
+      [.section(1), .section(2)], transaction: .disabled,
       completion: { result in
         XCTAssertEqual(result.refreshMetrics.reloadedSectionCount, 2)
         order.append(1)
@@ -731,7 +723,7 @@ extension RefreshQueueBoundaryRegressionTests {
       tasks.append(
         Task { @MainActor in
           entered.fulfill()
-          return await adapter.reloadRows(forRowID: id, transaction: .disabled)
+          return await adapter.refresh(.row(id), action: .reload, transaction: .disabled)
         })
     }
     await fulfillment(of: [entered], timeout: 3)
@@ -782,7 +774,7 @@ extension RefreshQueueBoundaryRegressionTests {
       tasks.append(
         Task { @MainActor in
           entered.fulfill()
-          return await adapter.reloadSections([id], transaction: .disabled)
+          return await adapter.refresh(.section(id), transaction: .disabled)
         })
     }
     await fulfillment(of: [entered], timeout: 3)
@@ -832,7 +824,7 @@ extension RefreshQueueBoundaryRegressionTests {
       tasks.append(
         Task { @MainActor in
           entered.fulfill()
-          return await adapter.reloadRows(forRowID: id, transaction: .disabled)
+          return await adapter.refresh(.row(id), action: .reload, transaction: .disabled)
         })
     }
     await fulfillment(of: [entered], timeout: 3)
@@ -882,7 +874,7 @@ extension RefreshQueueBoundaryRegressionTests {
       tasks.append(
         Task { @MainActor in
           entered.fulfill()
-          return await adapter.reloadSections([id], transaction: .disabled)
+          return await adapter.refresh(.section(id), transaction: .disabled)
         })
     }
     await fulfillment(of: [entered], timeout: 3)
@@ -963,7 +955,7 @@ extension RefreshQueueBoundaryRegressionTests {
     XCTAssertEqual(order, [1, 2, 3])
     XCTAssertEqual(adapter.sectionIdentifier(at: 0), 3)
   }
-  func testCollectionSupersededQueuedReloadAllReportsNoWork() async throws {
+  func testCollectionSupersededQueuedFullRefreshReportsNoWork() async throws {
     let collection = CancellationHeldCollection(
       frame: CGRect(x: 0, y: 0, width: 320, height: 400),
       collectionViewLayout: UICollectionViewFlowLayout())
@@ -983,18 +975,18 @@ extension RefreshQueueBoundaryRegressionTests {
     ) { section(0) }
     await fulfillment(of: [held], timeout: 3)
 
-    let skipped = expectation(description: "pending reloadAll superseded")
-    adapter.reloadAll(
-      transaction: .disabled,
+    let skipped = expectation(description: "pending fullRefresh superseded")
+    adapter.refresh(
+      .all, transaction: .disabled,
       completion: { result in
         XCTAssertEqual(result.animation.completionState, .superseded)
         XCTAssertEqual(result.refreshMetrics, .zero)
         XCTAssertFalse(result.animation.layoutInvalidated)
         skipped.fulfill()
       })
-    let done = expectation(description: "latest reloadAll completes")
-    adapter.reloadAll(
-      transaction: .disabled,
+    let done = expectation(description: "latest fullRefresh completes")
+    adapter.refresh(
+      .all, transaction: .disabled,
       completion: { result in
         XCTAssertEqual(result.animation.completionState, .completed)
         done.fulfill()
@@ -1058,7 +1050,7 @@ extension RefreshQueueBoundaryRegressionTests {
     XCTAssertEqual(order, [1, 2, 3])
     XCTAssertEqual(adapter.sectionIdentifier(at: 0), 3)
   }
-  func testTableSupersededQueuedReloadAllReportsNoWork() async throws {
+  func testTableSupersededQueuedFullRefreshReportsNoWork() async throws {
     let table = CancellationHeldTable(
       frame: CGRect(x: 0, y: 0, width: 320, height: 400), style: .plain)
     let adapter = TableListAdapter<Int>(tableView: table)
@@ -1077,18 +1069,18 @@ extension RefreshQueueBoundaryRegressionTests {
     ) { section(0) }
     await fulfillment(of: [held], timeout: 3)
 
-    let skipped = expectation(description: "pending reloadAll superseded")
-    adapter.reloadAll(
-      transaction: .disabled,
+    let skipped = expectation(description: "pending fullRefresh superseded")
+    adapter.refresh(
+      .all, transaction: .disabled,
       completion: { result in
         XCTAssertEqual(result.animation.completionState, .superseded)
         XCTAssertEqual(result.refreshMetrics, .zero)
         XCTAssertFalse(result.animation.layoutInvalidated)
         skipped.fulfill()
       })
-    let done = expectation(description: "latest reloadAll completes")
-    adapter.reloadAll(
-      transaction: .disabled,
+    let done = expectation(description: "latest fullRefresh completes")
+    adapter.refresh(
+      .all, transaction: .disabled,
       completion: { result in
         XCTAssertEqual(result.animation.completionState, .completed)
         done.fulfill()
@@ -1096,5 +1088,45 @@ extension RefreshQueueBoundaryRegressionTests {
     await fulfillment(of: [skipped], timeout: 3)
     try XCTUnwrap(table.releaseHeld)(true)
     await fulfillment(of: [done], timeout: 3)
+  }
+}
+
+extension RefreshCancellationRegressionTests {
+  func testCancelledHeaderReloadDoesNotUpgradeMergedFooterRefresh() async throws {
+    let table = CancellationHeldTable(frame: CGRect(x: 0, y: 0, width: 320, height: 400), style: .plain)
+    let adapter = TableListAdapter<Int>(tableView: table)
+    let held = expectation(description: "hold initial layout")
+    table.onHeld = { held.fulfill() }
+    var queued: Task<ListRefreshSummary, Never>?
+    adapter.apply(
+      options: .init(transaction: .disabled.layoutAnimation(.enabled), applicationMode: .reloadData),
+      completion: { _ in queued?.cancel() }
+    ) {
+      TableSection(0) {
+        TableRow(1, model: 1, cell: UITableViewCell.self) { _, _, _ in }
+      } supplementaries: {
+        TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }
+        TableFooter(view: UITableViewHeaderFooterView.self) { _, _ in }
+      }
+    }
+    await fulfillment(of: [held], timeout: 5)
+    let started = expectation(description: "queued header")
+    queued = Task { @MainActor in
+      started.fulfill()
+      return await adapter.refresh(.header, action: .reload, transaction: .disabled)
+    }
+    await fulfillment(of: [started], timeout: 5)
+    let done = expectation(description: "surviving footer")
+    adapter.refresh(.footer, transaction: .disabled) { summary in
+      XCTAssertEqual(summary.matchedTargetCount, 1)
+      XCTAssertEqual(summary.refreshMetrics.reloadedSectionCount, 0)
+      XCTAssertEqual(summary.animation.completionState, .completed)
+      done.fulfill()
+    }
+    try XCTUnwrap(table.releaseHeld)(true)
+    let cancelled = await queued!.value
+    XCTAssertEqual(cancelled.animation.completionState, .cancelledBeforeCommit)
+    XCTAssertEqual(cancelled.refreshMetrics, .zero)
+    await fulfillment(of: [done], timeout: 5)
   }
 }

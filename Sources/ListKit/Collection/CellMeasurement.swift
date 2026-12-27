@@ -9,7 +9,7 @@ struct ListCellMeasurement {
 extension AnyListRow {
     /// 同一版本仍要求重配时，离屏测量也需使用本次提交的内容。
     var remeasuresOnEveryApply: Bool {
-        refreshRule.trigger.shouldRefresh(newRefreshID: refreshID, oldRefreshID: refreshID)
+        refreshRule.when.shouldRefresh(newID: refreshRule.id, oldID: refreshRule.id)
     }
 }
 
@@ -56,7 +56,7 @@ final class ListCellMeasurementCache: NSObject {
     func synchronize(rows: [AnyListRow], reload: Bool) {
         if reload { clear(); return }
         let versions = Dictionary(rows.lazy.filter { !$0.remeasuresOnEveryApply }
-            .map { ($0.identity, $0.refreshID) }, uniquingKeysWith: { _, new in new })
+            .map { ($0.identity, $0.refreshRule.id) }, uniquingKeysWith: { _, new in new })
         sizes = sizes.filter { key, entry in
             guard let version = versions[key.identity] else { return false }
             return entry.version == version
@@ -78,7 +78,7 @@ final class ListCellMeasurementCache: NSObject {
         let traits = environment.traitCollection
         let key = Key(identity: row.identity, crossExtent: crossExtent, axis: axis,
             indexPath: context.indexPath, selected: selected)
-        if let cached = sizes[key], cached.version == row.refreshID,
+        if let cached = sizes[key], cached.version == row.refreshRule.id,
             cached.traits == traits, cached.direction == direction { return cached.extent }
 
         // 挂到真实 trait 层级中的隐藏容器，保证 iOS 15+ 的字体/方向环境传播。
@@ -87,7 +87,15 @@ final class ListCellMeasurementCache: NSObject {
         parent.view.isUserInteractionEnabled = false
         collection.addSubview(parent.view)
         defer { parent.view.removeFromSuperview() }
-        parent.setOverrideTraitCollection(traits, forChild: host)
+        if #available(iOS 17.0, *) {
+            // 其余特征从实际列表继承，布局环境可单独覆盖方向、尺寸和字号。
+            host.traitOverrides.layoutDirection = traits.layoutDirection
+            host.traitOverrides.horizontalSizeClass = traits.horizontalSizeClass
+            host.traitOverrides.verticalSizeClass = traits.verticalSizeClass
+            host.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
+        } else {
+            parent.setOverrideTraitCollection(traits, forChild: host)
+        }
         host.view.semanticContentAttribute = direction == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
         let cell: UICollectionViewCell
         if let existing = cells[row.identity.presentationID] {
@@ -138,7 +146,7 @@ final class ListCellMeasurementCache: NSObject {
         }
         // 防止连续窗口尺寸变化产生无限量历史宽度记录。
         if sizes.count >= 4096 { sizes.removeAll(keepingCapacity: true) }
-        sizes[key] = Entry(version: row.refreshID, traits: traits, direction: direction, extent: extent)
+        sizes[key] = Entry(version: row.refreshRule.id, traits: traits, direction: direction, extent: extent)
         return extent
     }
 }

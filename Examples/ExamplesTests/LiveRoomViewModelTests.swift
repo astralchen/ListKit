@@ -29,6 +29,54 @@ struct LiveRoomViewModelTests {
         #expect(viewModel.tableSections.compactMap(\.indexTitle).isEmpty)
     }
 
+    @Test func moderationRowsKeepBothLifecycleCallbacksAfterLoadingMore() throws {
+        let model = LiveRoomViewModel()
+        model.loadEarlierModerationEvents()
+        let section = try #require(model.tableSections.first)
+        #expect(section.rows.allSatisfy { $0.displayHandler != nil && $0.endDisplayHandler != nil })
+    }
+
+    @Test func loadingEarlierEventsKeepsSelectionsAndProvidesDistinctRows() throws {
+        let model = LiveRoomViewModel()
+        let initial = try #require(model.tableSections.first)
+        model.loadEarlierModerationEvents()
+        model.loadEarlierModerationEvents()
+        let extended = try #require(model.tableSections.first)
+        #expect(extended.rows.count == initial.rows.count * 3)
+        #expect(Set(extended.rows.map(\.identity)).count == extended.rows.count)
+        #expect(extended.rows.prefix(initial.rows.count).map(\.identity) == initial.rows.map(\.identity))
+        #expect(extended.rows.filter { $0.isSelected == true }.map(\.identity)
+            == initial.rows.filter { $0.isSelected == true }.map(\.identity))
+        #expect(extended.header?.identity == initial.header?.identity)
+        #expect(extended.footer?.identity == initial.footer?.identity)
+    }
+
+    @Test func adminSectionTapsRefreshOnlyTheirOwnContent() throws {
+        let viewModel = LiveRoomViewModel()
+        let initial = try #require(viewModel.tableSections.first)
+        let header = try #require(initial.header)
+        let footer = try #require(initial.footer)
+
+        viewModel.recordSectionTap(.header)
+        let first = try #require(viewModel.tableSections.first)
+        #expect(first.header?.refreshRule.id != header.refreshRule.id)
+        #expect(first.footer?.refreshRule.id == footer.refreshRule.id)
+
+        viewModel.recordSectionTap(.footer)
+        let second = try #require(viewModel.tableSections.first)
+        #expect(second.header?.refreshRule.id == first.header?.refreshRule.id)
+        #expect(second.footer?.refreshRule.id != footer.refreshRule.id)
+        #expect(second.header?.identity == header.identity)
+        #expect(second.footer?.identity == footer.identity)
+        #expect(second.rows.map(\.isSelected) == initial.rows.map(\.isSelected))
+        #expect(second.rows.map(\.refreshRule.id) == initial.rows.map(\.refreshRule.id))
+
+        viewModel.performMenuAction(.resetDemo)
+        let reset = try #require(viewModel.tableSections.first)
+        #expect(reset.header?.refreshRule.id == header.refreshRule.id)
+        #expect(reset.footer?.refreshRule.id == footer.refreshRule.id)
+    }
+
     @Test func adminSelectionChangesOnlyTheTargetRowAndKeepsOtherSelections() throws {
         let viewModel = LiveRoomViewModel()
         let initial = try #require(viewModel.tableSections.first)
@@ -40,19 +88,19 @@ struct LiveRoomViewModelTests {
         let selected = try #require(viewModel.tableSections.first).rows
         #expect(selected.map(\.isSelected) == [true, true, true, false, false, false, false])
         for index in initial.rows.indices {
-            #expect((initial.rows[index].refreshID != selected[index].refreshID) == (index == 1))
+            #expect((initial.rows[index].refreshRule.id != selected[index].refreshRule.id) == (index == 1))
         }
 
         viewModel.setModerationSelection("mod-1", isSelected: false)
         let deselected = try #require(viewModel.tableSections.first).rows
         #expect(deselected.map(\.isSelected) == [false, true, true, false, false, false, false])
         for index in selected.indices {
-            #expect((selected[index].refreshID != deselected[index].refreshID) == (index == 0))
+            #expect((selected[index].refreshRule.id != deselected[index].refreshRule.id) == (index == 0))
         }
 
         viewModel.setModerationSelection("mod-1", isSelected: false)
         viewModel.setModerationSelection("missing", isSelected: true)
-        #expect(viewModel.tableSections.first?.rows.map(\.refreshID) == deselected.map(\.refreshID))
+        #expect(viewModel.tableSections.first?.rows.map(\.refreshRule.id) == deselected.map(\.refreshRule.id))
         #expect(viewModel.tableSections.first?.rows.map(\.isSelected) == deselected.map(\.isSelected))
     }
 
@@ -112,11 +160,13 @@ struct LiveRoomViewModelTests {
         )
     }
 
-    @Test func adminTableHeaderUsesDynamicSafeAreaMargins() {
+    @Test func adminTableHeaderUsesDynamicSafeAreaMargins() throws {
         let viewController = AdminTableDemoViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 420))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 900, height: 420)
         window.rootViewController = viewController
-        window.makeKeyAndVisible()
+        window.isHidden = false
         defer { window.isHidden = true }
 
         viewController.additionalSafeAreaInsets = UIEdgeInsets(
@@ -165,8 +215,8 @@ struct LiveRoomViewModelTests {
             viewModel.liveConsoleSections.first { $0.id == .messages }?.rows.count == initialCount + 1)
         let updatedSection = viewModel.liveConsoleSections.first { $0.id == .messages }
         #expect(updatedSection?.supplementaries.first?.identity == initialHeader?.identity)
-        #expect(initialHeader?.refreshID == AnyListID(initialCount))
-        #expect(updatedSection?.supplementaries.first?.refreshID == AnyListID(initialCount + 1))
+        #expect(initialHeader?.refreshRule.id == AnyListID(initialCount))
+        #expect(updatedSection?.supplementaries.first?.refreshRule.id == AnyListID(initialCount + 1))
     }
 
     @Test func headerMenuActionsUpdateRoomStateAndResetDemo() {
@@ -197,13 +247,13 @@ struct LiveRoomViewModelTests {
         #expect(viewModel.pendingScrollMessageID == nil)
     }
 
-    @Test func selectingGiftOnlyChangesGiftSectionRefreshIDs() {
+    @Test func selectingGiftOnlyChangesGiftSectionRuleIDs() {
         let viewModel = LiveRoomViewModel()
-        let before = viewModel.liveConsoleSections.first { $0.id == .gifts }?.rows.map(\.refreshID)
+        let before = viewModel.liveConsoleSections.first { $0.id == .gifts }?.rows.map(\.refreshRule.id)
 
         let changed = viewModel.selectGift("rose")
 
-        let after = viewModel.liveConsoleSections.first { $0.id == .gifts }?.rows.map(\.refreshID)
+        let after = viewModel.liveConsoleSections.first { $0.id == .gifts }?.rows.map(\.refreshRule.id)
         #expect(changed)
         #expect(before != after)
         #expect(viewModel.selectedGiftID == "rose")
@@ -217,20 +267,20 @@ struct LiveRoomViewModelTests {
         #expect(viewModel.selectMicSeat("missing") == false)
         #expect(viewModel.selectMicSeat("guest-1"))
         let micVersions = viewModel.liveConsoleSections
-            .first { $0.id == .micSeats }?.rows.map(\.refreshID)
+            .first { $0.id == .micSeats }?.rows.map(\.refreshRule.id)
         #expect(viewModel.selectMicSeat("guest-1") == false)
         #expect(
-            viewModel.liveConsoleSections.first { $0.id == .micSeats }?.rows.map(\.refreshID)
+            viewModel.liveConsoleSections.first { $0.id == .micSeats }?.rows.map(\.refreshRule.id)
                 == micVersions)
 
         #expect(viewModel.selectGift("rocket") == false)
         #expect(viewModel.selectGift("missing") == false)
         #expect(viewModel.selectGift("rose"))
         let giftVersions = viewModel.liveConsoleSections
-            .first { $0.id == .gifts }?.rows.map(\.refreshID)
+            .first { $0.id == .gifts }?.rows.map(\.refreshRule.id)
         #expect(viewModel.selectGift("rose") == false)
         #expect(
-            viewModel.liveConsoleSections.first { $0.id == .gifts }?.rows.map(\.refreshID) == giftVersions
+            viewModel.liveConsoleSections.first { $0.id == .gifts }?.rows.map(\.refreshRule.id) == giftVersions
         )
     }
 
@@ -316,9 +366,9 @@ struct LiveRoomViewModelTests {
 
     @Test func roomActivityFilterUpdatesOnlyMatchingRowsWithoutRequestingScroll() {
         let viewModel = LiveRoomViewModel()
-        let initialTitleRefreshID = viewModel.roomToolkitSections
+        let initialTitleRuleID = viewModel.roomToolkitSections
             .first { $0.id == .roomActivityTitle }?
-            .rows.first?.refreshID
+            .rows.first?.refreshRule.id
 
         #expect(viewModel.activityFilter == .all)
         #expect(viewModel.roomToolkitSections.first { $0.id == .roomActivity }?.rows.count == 4)
@@ -328,8 +378,8 @@ struct LiveRoomViewModelTests {
         #expect(viewModel.roomToolkitSections.first { $0.id == .roomActivity }?.rows.count == 3)
         #expect(viewModel.pendingScrollMessageID == nil)
         #expect(
-            viewModel.roomToolkitSections.first { $0.id == .roomActivityTitle }?.rows.first?.refreshID
-                != initialTitleRefreshID
+            viewModel.roomToolkitSections.first { $0.id == .roomActivityTitle }?.rows.first?.refreshRule.id
+                != initialTitleRuleID
         )
 
         viewModel.setRoomActivityFilter(.gifts)
@@ -351,7 +401,7 @@ struct LiveRoomViewModelTests {
             return
         }
         #expect(layout.orthogonalScrollingBehavior == .continuousGroupLeadingBoundary)
-        guard case .environment(let selector) = section?.layoutSource,
+        guard case .environment(let selector) = section?.layout,
             case .builtIn(.gridConfiguration(let grid)) = selector.resolve(TestLayoutEnvironment())
         else {
             Issue.record("Expected environment-resolved mic-seat grid")
@@ -390,7 +440,7 @@ struct LiveRoomViewModelTests {
             + viewModel.roomToolkitSections
 
         for section in sections {
-            var source = section.layoutSource
+            var source = section.layout
             if case .environment(let selector) = source {
                 guard let resolved = selector.resolve(TestLayoutEnvironment()) else {
                     Issue.record("Expected a complete environment layout")

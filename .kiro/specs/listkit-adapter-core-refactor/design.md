@@ -9,8 +9,7 @@ Core types are internal to ListKit:
 ```swift
 struct ListNodeSnapshot {
     let identity: AnyListIdentity
-    let refreshID: AnyListID?
-    let refreshRule: ListNodeRefreshRule
+    let refreshRule: ListRefreshRule
     let role: ListNodeRole
 }
 
@@ -36,8 +35,8 @@ struct ListSectionSnapshot {
 
 Refresh rules:
 
-- Row 的 trigger、scope 和 action 全部来自 `ListRowRefreshRule`；`.allMatching` 进入 snapshot planner，`.visible` 进入 visible pass。
-- Supplementary 使用独立 `ListSupplementaryRefreshRule`；`.reloadSection` 先覆盖所属 Section 内的 Row 和 supplementary 动作。
+- Row 的 id、when、scope 和 action 全部来自 `ListRefreshRule`；`.allMatching` 进入 snapshot planner，`.visible` 进入 visible pass。
+- Supplementary 与 Row 共用 `ListRefreshRule`。`.reload` 先覆盖所属 Section 内的 Row 和 supplementary 动作。
 - 同一 Row presentation identity 的冲突按 reload、invalidate reconfigure、plain reconfigure 取最强动作。
 - apply 级刷新覆盖已经删除；普通 apply 只遵循节点声明。
 

@@ -36,9 +36,9 @@ import XCTest
                 }
             } supplementaries: {
                 for kind in ["title", "toolbar"] {
-                    SectionSupplementary(ReplacementA.self, kind: kind, elementID: version) { view, _ in
+                    SectionSupplementary(version, kind: kind, view: ReplacementA.self) { view, _ in
                         view.value = "\(id):\(version)"
-                    }.refreshID(0).refresh(when: .never)
+                    }.refresh(id: 0, when: .never)
                 }
             }
         }
@@ -83,12 +83,12 @@ import XCTest
             let collection = fixture.collection
             let adapter = fixture.adapter
             let transaction = ListTransaction(animation: animated ? .enabled : .disabled)
-            func section(_ stage: Int, version: Int, trigger: ListRefreshTrigger) -> ListSection<Int> {
+            func section(_ stage: Int, version: Int, when trigger: ListRefreshTrigger) -> ListSection<Int> {
                 let contentID = changesType || stage == 0 ? "first" : "second"
                 return ListSection(0) {
                     for index in 0..<30 {
                         Row(index, model: index, cell: UICollectionViewCell.self) { _, _, _ in }
-                            .refresh(.init(trigger: .everyApply, scope: .allMatching, action: .reconfigure(layout: .none)))
+                            .refresh(.init(when: .everyApply, scope: .allMatching, action: .reconfigure(layout: .none)))
                     }
                 } layout: {
                     GridLayout(tracks: 1).itemMainAxisSize(.fixed(40)).trackSpacing(0).lineSpacing(0)
@@ -108,19 +108,19 @@ import XCTest
                         }
                 } supplementaries: {
                     if changesType && stage > 0 {
-                        SectionSupplementary(ReplacementB.self, kind: "shared", elementID: contentID) { view, _ in
+                        SectionSupplementary(contentID, kind: "shared", view: ReplacementB.self) { view, _ in
                             view.value = "\(stage):\(version)"
-                        }.refreshID(version).refresh(when: trigger)
+                        }.refresh(id: version, when: trigger)
                     } else {
-                        SectionSupplementary(ReplacementA.self, kind: "shared", elementID: contentID) { view, _ in
+                        SectionSupplementary(contentID, kind: "shared", view: ReplacementA.self) { view, _ in
                             view.value = "\(stage):\(version)"
-                        }.refreshID(version).refresh(when: trigger)
+                        }.refresh(id: version, when: trigger)
                     }
                 }.selectionMode(.single)
             }
 
             await adapter.apply(options: .init(transaction: .disabled)) {
-                section(0, version: 0, trigger: .never)
+                section(0, version: 0, when: .never)
             }
             collection.layoutIfNeeded()
             let selected = IndexPath(item: 4, section: 0)
@@ -133,9 +133,9 @@ import XCTest
             let offset = collection.contentOffset
             let frame = try XCTUnwrap(collection.collectionViewLayout.layoutAttributesForItem(at: selected)).frame
 
-            // A new identity must replace old content even with the same refreshID and a `.never` policy.
+            // A new identity must replace old content even with the same refreshRule.id and a `.never` policy.
             let replacement = await adapter.apply(options: .init(transaction: transaction)) {
-                section(1, version: 0, trigger: .never)
+                section(1, version: 0, when: .never)
             }
             collection.layoutIfNeeded()
             let replaced = try XCTUnwrap(collection.supplementaryView(forElementKind: "shared", at: target) as? ReplacementView)
@@ -146,30 +146,30 @@ import XCTest
             XCTAssertEqual(replacement.refreshMetrics.reloadedSectionCount, 1)
             XCTAssertEqual(replacement.refreshMetrics.snapshotReconfiguredRowCount, 0)
             XCTAssertEqual(replacement.refreshMetrics.visibleReconfiguredSupplementaryCount, 0)
-            XCTAssertEqual(replacement.supplementaryRefreshIDChangedCount, 0)
+            XCTAssertEqual(replacement.supplementaryIDChangedCount, 0)
             XCTAssertEqual(collection.indexPathsForSelectedItems, [selected])
             XCTAssertEqual(collection.contentOffset.y, offset.y, accuracy: 1)
             XCTAssertEqual(collection.collectionViewLayout.layoutAttributesForItem(at: selected)?.frame, frame)
 
             let policyChange = await adapter.apply(options: .init(transaction: transaction)) {
-                section(1, version: 0, trigger: .refreshIDChanges)
+                section(1, version: 0, when: .idChanges)
             }
             collection.layoutIfNeeded()
             XCTAssertEqual(policyChange.refreshMetrics.reloadedSectionCount, 0)
             XCTAssertEqual(policyChange.refreshMetrics.visibleReconfiguredSupplementaryCount, 0)
             XCTAssertTrue(collection.supplementaryView(forElementKind: "shared", at: target) === replaced)
 
-            // With identity stable, refreshID changes must reconfigure the existing views, not reload the section.
+            // With identity stable, changes to refreshRule.id reconfigure the existing views in place.
             let generation = adapter.layoutInvalidationGeneration
             let refresh = await adapter.apply(options: .init(transaction: transaction)) {
-                section(1, version: 1, trigger: .refreshIDChanges)
+                section(1, version: 1, when: .idChanges)
             }
             collection.layoutIfNeeded()
             XCTAssertTrue(collection.supplementaryView(forElementKind: "shared", at: target) === replaced)
             XCTAssertEqual(replaced.value, "1:1")
             XCTAssertEqual(refresh.refreshMetrics.reloadedSectionCount, 0)
             XCTAssertGreaterThan(refresh.refreshMetrics.visibleReconfiguredSupplementaryCount, 0)
-            XCTAssertEqual(refresh.supplementaryRefreshIDChangedCount, 1)
+            XCTAssertEqual(refresh.supplementaryIDChangedCount, 1)
             XCTAssertEqual(adapter.layoutInvalidationGeneration, generation)
             XCTAssertEqual(collection.indexPathsForSelectedItems, [selected])
             XCTAssertEqual(collection.contentOffset.y, offset.y, accuracy: 1)
@@ -180,7 +180,7 @@ import XCTest
 }
 
 @MainActor private final class ReplacementFixture {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+    let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
     let collection: UICollectionView
     let adapter: CollectionListAdapter<Int>
 

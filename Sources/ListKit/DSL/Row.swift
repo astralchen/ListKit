@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Row Model
 
-/// 相同 identity 的可见 Row 在内容刷新时使用的过渡。
+/// 展示身份不变的可见 Row 或附属视图在内容刷新时使用的过渡。
 public struct ListContentTransition: Equatable, Sendable {
     enum Storage: Equatable, Sendable {
         case identity
@@ -68,10 +68,8 @@ extension ListSelectionMode {
 public struct AnyListRow {
     /// 由分区标识符、条目标识符、展示类型及可选变体组成的稳定身份。
     public let identity: AnyListIdentity
-    /// 调用方提供的内容版本；用于 apply 时判断 kept Row 是否需要刷新。
-    public let refreshID: AnyListID?
     /// identity 保持不变时使用的完整刷新规则。
-    public let refreshRule: ListRowRefreshRule
+    public let refreshRule: ListRefreshRule
     /// controlled selection 的目标状态；`nil` 表示由 UIKit/用户交互维护。
     public let isSelected: Bool?
     /// 是否禁止用户选择或取消选择当前条目，不覆盖受控选择状态。
@@ -110,6 +108,7 @@ public struct AnyListRow {
     let leadingSwipeActionsProvider: (@MainActor (ListContext) -> UISwipeActionsConfiguration?)?
     let trailingSwipeActionsProvider: (@MainActor (ListContext) -> UISwipeActionsConfiguration?)?
     let moveHandler: (@MainActor (IndexPath, IndexPath) -> Void)?
+    let moveTargetProvider: (@MainActor (IndexPath, IndexPath) -> IndexPath)?
     var dragProvider: (@MainActor () -> NSItemProvider)?
     var dropTarget: ListRowDropTarget?
     var measurement: ListCellMeasurement? = nil
@@ -207,7 +206,13 @@ public struct AnyListOutlineNode {
     }
 }
 
-private enum RowIDSource<ID> {
+struct ListCellProvider<Container, Cell, Context> {
+    let presentationID: ObjectIdentifier
+    let register: @MainActor (Container) -> Void
+    let make: @MainActor (Container, IndexPath, Context) -> Cell
+}
+
+enum RowIDSource<ID> {
     case explicit(ID)
     case inherited
 }
@@ -235,16 +240,17 @@ private struct MainActorValueBox<Value>: @unchecked Sendable {
 /// }
 /// ```
 /// - Note: `Cell.self` 会参与 identity，同一个 row id 切换 cell 类型时会触发 delete/insert。
-public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Sendable, Cell: UICollectionViewCell {
+public struct Row<ID, Model, Cell>: ListRowRepresentable, ListRefreshConfigurable, ListDisplayLifecycle
+where ID: Hashable & Sendable, Cell: UICollectionViewCell {
     private typealias CellEventBinder = @MainActor (Cell, Model, ListContext) -> Void
 
     private let idSource: RowIDSource<ID>
     private let model: Model
     private let cellType: Cell.Type
+    private var provider: ListCellProvider<UICollectionView, Cell, ListContext>?
     private let configure: @MainActor (Cell, Model, ListContext) -> Void
     private var rowVariant: AnyListID?
-    private var rowRefreshID: AnyListID?
-    private var rowRefreshRule = ListRowRefreshRule()
+    public private(set) var refreshRule = ListRefreshRule()
     private var rowIsSelected: Bool?
     private var rowIsSelectionDisabled = false
     private var rowIsFocusable: Bool?
@@ -271,6 +277,7 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
     private var rowLeadingSwipeActionsProvider: (@MainActor (ListContext) -> UISwipeActionsConfiguration?)?
     private var rowTrailingSwipeActionsProvider: (@MainActor (ListContext) -> UISwipeActionsConfiguration?)?
     private var rowMoveHandler: (@MainActor (IndexPath, IndexPath) -> Void)?
+    private var rowMoveTargetProvider: (@MainActor (IndexPath, IndexPath) -> IndexPath)?
     private var dragProvider: (@MainActor () -> NSItemProvider)?
     private var dropTarget: ListRowDropTarget?
     private var rowCellEventBinders: [CellEventBinder] = []
@@ -344,33 +351,11 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
         return copy
     }
 
-    /// 描述同一 identity 下的内容版本。
-    ///
-    /// `refreshID` 不参与 identity，只用于判断是否需要重配当前展示节点。常见写法是
-    /// 传入布局版本、状态版本或 model 中真正影响 UI 的字段。
-    /// - Parameter refreshID: 当前内容版本 id。
-    /// - Returns: 应用内容版本后的 Row。
-    public func refreshID<RefreshID>(_ refreshID: RefreshID) -> Self where RefreshID: Hashable & Sendable {
-        var copy = self
-        copy.rowRefreshID = AnyListID(refreshID)
-        return copy
-    }
-
     /// 设置当前 Row 的完整刷新规则。
-    public func refresh(_ rule: ListRowRefreshRule) -> Self {
+    public func refresh(_ rule: ListRefreshRule) -> Self {
         var copy = self
-        copy.rowRefreshRule = rule
+        copy.refreshRule = rule
         return copy
-    }
-
-    /// 分别设置刷新触发、目标范围和执行动作。默认通过差异快照重配全部匹配条目。
-    /// 仅需直接更新可见单元格时，可显式传入 `scope: .visible`。
-    public func refresh(
-        when trigger: ListRefreshTrigger,
-        scope: ListRefreshScope = .allMatching,
-        action: ListRowRefreshAction = .reconfigure(layout: .none)
-    ) -> Self {
-        refresh(ListRowRefreshRule(trigger: trigger, scope: scope, action: action))
     }
 
     /// 设置相同 identity 的可见内容刷新过渡，配合 `scope: .visible` 使用。
@@ -788,6 +773,13 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
         return copy
     }
 
+    /// 根据原始位置和建议位置调整移动目标。未设置时使用原生代理或建议位置。
+    public func moveTarget(_ provider: @escaping @MainActor (IndexPath, IndexPath) -> IndexPath) -> Self {
+        var copy = self
+        copy.rowMoveTargetProvider = provider
+        return copy
+    }
+
     /// 将当前描述转换为指定分区中的类型擦除条目。
     ///
     /// - Parameters:
@@ -815,32 +807,13 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
         let identity = AnyListIdentity(
             sectionID: AnyListID(sectionID),
             rowID: rowID,
-            presentationID: ObjectIdentifier(cellType),
+            presentationID: provider?.presentationID ?? ObjectIdentifier(cellType),
             variant: rowVariant
         )
-        let displayHandler: (@MainActor (UICollectionViewCell, ListContext) -> Void)?
-        if let handler = rowDisplayHandler {
-            displayHandler = { cell, context in
-                guard let typedCell = cell as? Cell else { return }
-                handler(typedCell, context)
-            }
-        } else {
-            displayHandler = nil
-        }
-        let endDisplayHandler: (@MainActor (UICollectionViewCell, ListContext) -> Void)?
-        if let handler = rowEndDisplayHandler {
-            endDisplayHandler = { cell, context in
-                guard let typedCell = cell as? Cell else { return }
-                handler(typedCell, context)
-            }
-        } else {
-            endDisplayHandler = nil
-        }
 
         return AnyListRow(
             identity: identity,
-            refreshID: rowRefreshID,
-            refreshRule: rowRefreshRule,
+            refreshRule: refreshRule,
             isSelected: rowIsSelected,
             isSelectionDisabled: rowIsSelectionDisabled,
             isFocusable: rowIsFocusable,
@@ -849,12 +822,15 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
             showsOutlineDisclosure: rowShowsOutlineDisclosure,
             contentTransition: rowContentTransition,
             outlineAnimation: rowOutlineAnimation,
-            register: { collectionView in
-                collectionView.lk.register(cellType)
-            },
+            register: provider?.register ?? { @MainActor view in view.lk.register(cellType) },
             cellProvider: { collectionView, indexPath, context in
-                let cell = collectionView.lk.dequeue(cellType, for: indexPath)
-                configure(cell, model, context)
+                let cell: Cell
+                if let provider {
+                    cell = provider.make(collectionView, indexPath, context)
+                } else {
+                    cell = collectionView.lk.dequeue(cellType, for: indexPath)
+                    configure(cell, model, context)
+                }
                 if rowShowsOutlineDisclosure, let listCell = cell as? UICollectionViewListCell {
                     listCell.accessories = [.outlineDisclosure()]
                 }
@@ -879,8 +855,8 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
             selectionChangeHandler: rowSelectionChangeHandler,
             highlightChangeHandler: rowHighlightChangeHandler,
             primaryActionHandler: rowPrimaryActionHandler,
-            displayHandler: displayHandler,
-            endDisplayHandler: endDisplayHandler,
+            displayHandler: eraseViewHandler(rowDisplayHandler),
+            endDisplayHandler: eraseViewHandler(rowEndDisplayHandler),
             prefetchHandler: rowPrefetchHandler,
             cancelPrefetchHandler: rowCancelPrefetchHandler,
             contextMenuProvider: rowContextMenuProvider,
@@ -892,9 +868,10 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
             leadingSwipeActionsProvider: rowLeadingSwipeActionsProvider,
             trailingSwipeActionsProvider: rowTrailingSwipeActionsProvider,
             moveHandler: rowMoveHandler,
+            moveTargetProvider: rowMoveTargetProvider,
             dragProvider: dragProvider,
             dropTarget: dropTarget,
-            measurement: ListCellMeasurement(
+            measurement: provider == nil ? ListCellMeasurement(
                 makeCell: {
                     let metadata = listReusableMetadata(for: cellType)
                     if let nib = metadata.makeNib() {
@@ -911,7 +888,7 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
                     if rowShowsOutlineDisclosure, let listCell = cell as? UICollectionViewListCell {
                         listCell.accessories = [.outlineDisclosure()]
                     }
-                })
+                }) : nil
         )
     }
 
@@ -934,6 +911,40 @@ public struct Row<ID, Model, Cell>: ListRowRepresentable where ID: Hashable & Se
         inheritedID: AnyListID?
     ) -> [AnyListRow] where SectionID: Hashable & Sendable {
         [eraseToAnyListRow(sectionID: sectionID, inheritedID: inheritedID)]
+    }
+}
+
+/// 使用自定义出队逻辑的 Row，保留普通行的刷新、交互和事件修饰符。
+public typealias ProviderRow<ID: Hashable & Sendable, Cell: UICollectionViewCell> = Row<ID, Void, Cell>
+
+public extension Row where Model == Void {
+    /// 以 Cell 类型作为展示身份。可见重配只调用 configureVisibleCell，默认不修改内容。
+    init(
+        _ id: ID,
+        cell cellType: Cell.Type,
+        register: (@MainActor (UICollectionView) -> Void)? = nil,
+        cellProvider: @escaping @MainActor (UICollectionView, IndexPath, ListContext) -> Cell,
+        configureVisibleCell: @escaping @MainActor (Cell, ListContext) -> Void = { _, _ in }
+    ) {
+        self.init(
+            id, presentationID: ObjectIdentifier(cellType),
+            register: register ?? { @MainActor view in view.lk.register(cellType) },
+            cellProvider: cellProvider, configureVisibleCell: configureVisibleCell
+        )
+    }
+
+    /// 提供自定义展示身份。切换单元格类型时应同时更换 presentationID。
+    init(
+        _ id: ID,
+        presentationID: ObjectIdentifier,
+        register: @escaping @MainActor (UICollectionView) -> Void,
+        cellProvider: @escaping @MainActor (UICollectionView, IndexPath, ListContext) -> Cell,
+        configureVisibleCell: @escaping @MainActor (Cell, ListContext) -> Void = { _, _ in }
+    ) {
+        self.init(id, model: (), cell: Cell.self) { cell, _, context in
+            configureVisibleCell(cell, context)
+        }
+        provider = ListCellProvider(presentationID: presentationID, register: register, make: cellProvider)
     }
 }
 
@@ -1200,212 +1211,4 @@ public struct ListDisclosureGroup: ListRowRepresentable {
     @ListRowBuilder children: () -> [any ListRowRepresentable]
 ) -> ListDisclosureGroup {
     DisclosureGroup(parent, isExpanded: isExpanded, children: children)
-}
-
-/// 使用自定义单元格提供者的条目描述。
-///
-/// 适用于已有单元格出队与配置逻辑的页面，可接入 ListKit 的身份、差异更新、刷新与事件处理。
-/// 常规页面可使用强类型的 `Row(model:cell:)` 声明条目。
-/// 提供者负责返回与声明展示身份一致的单元格。
-/// 默认通过差异快照重配匹配条目，提供者应为同一展示身份返回相同类型的单元格。
-/// 显式选择 `.visible` 重配时只调用 `configureVisibleCell`，该闭包的默认实现为空。
-public struct ProviderRow<ID>: ListRowRepresentable where ID: Hashable & Sendable {
-    private let id: ID
-    private let presentationID: ObjectIdentifier
-    private let registerProvider: @MainActor (UICollectionView) -> Void
-    private let cellProvider: @MainActor (UICollectionView, IndexPath, ListContext) -> UICollectionViewCell
-    private let visibleCellConfigurator: @MainActor (UICollectionViewCell, ListContext) -> Void
-    private var rowVariant: AnyListID?
-    private var rowRefreshID: AnyListID?
-    private var rowRefreshRule = ListRowRefreshRule()
-    private var rowContentTransition: ListContentTransition = .identity
-    private var rowSelectHandler: (@MainActor (ListContext) -> Void)?
-    private var rowDisplayHandler: (@MainActor (UICollectionViewCell, ListContext) -> Void)?
-    private var rowEndDisplayHandler: (@MainActor (UICollectionViewCell, ListContext) -> Void)?
-
-    /// 用 cell 类型作为展示 identity 的 ProviderRow。
-    ///
-    /// - Parameters:
-    ///   - id: row 的稳定 id。
-    ///   - cellType: 用于 presentation identity 和默认注册的 cell 类型。
-    ///   - register: 可选的自定义注册闭包。
-    ///   - cellProvider: 创建或 dequeue cell 的闭包。
-    ///   - configureVisibleCell: 原地重配可见单元格的闭包，默认不执行操作。
-    /// - Important: 这是迁移兼容入口；新接入代码应优先使用强类型 `Row`。
-    public init<Cell>(
-        _ id: ID,
-        cell cellType: Cell.Type,
-        register: (@MainActor (UICollectionView) -> Void)? = nil,
-        cellProvider: @escaping @MainActor (UICollectionView, IndexPath, ListContext) -> UICollectionViewCell,
-        configureVisibleCell: @escaping @MainActor (UICollectionViewCell, ListContext) -> Void = { _, _ in }
-    ) where Cell: UICollectionViewCell {
-        self.id = id
-        self.presentationID = ObjectIdentifier(cellType)
-        self.registerProvider = register ?? { collectionView in
-            collectionView.lk.register(cellType)
-        }
-        self.cellProvider = cellProvider
-        self.visibleCellConfigurator = configureVisibleCell
-    }
-
-    /// 完全自定义展示 identity 的 ProviderRow。
-    ///
-    /// - Parameters:
-    ///   - id: row 的稳定 id。
-    ///   - presentationID: 自定义展示身份。
-    ///   - register: 注册 cell 或相关 reusable view 的闭包。
-    ///   - cellProvider: 创建或 dequeue cell 的闭包。
-    ///   - configureVisibleCell: 原地重配可见单元格的闭包，默认不执行操作。
-    /// - Important: 仅用于无法用具体 cell 类型表达 presentation identity 的迁移场景。
-    public init(
-        _ id: ID,
-        presentationID: ObjectIdentifier,
-        register: @escaping @MainActor (UICollectionView) -> Void,
-        cellProvider: @escaping @MainActor (UICollectionView, IndexPath, ListContext) -> UICollectionViewCell,
-        configureVisibleCell: @escaping @MainActor (UICollectionViewCell, ListContext) -> Void = { _, _ in }
-    ) {
-        self.id = id
-        self.presentationID = presentationID
-        self.registerProvider = register
-        self.cellProvider = cellProvider
-        self.visibleCellConfigurator = configureVisibleCell
-    }
-
-    /// 增加展示变体，语义与 `Row.variant(_:)` 一致。
-    ///
-    /// - Parameter variant: 展示变体 id。
-    /// - Returns: 应用变体后的 ProviderRow。
-    public func variant<Variant>(_ variant: Variant) -> Self where Variant: Hashable & Sendable {
-        var copy = self
-        copy.rowVariant = AnyListID(variant)
-        return copy
-    }
-
-    /// 设置内容刷新版本，语义与 `Row.refreshID(_:)` 一致。
-    ///
-    /// - Parameter refreshID: 当前内容版本 id。
-    /// - Returns: 应用内容版本后的 ProviderRow。
-    public func refreshID<RefreshID>(_ refreshID: RefreshID) -> Self where RefreshID: Hashable & Sendable {
-        var copy = self
-        copy.rowRefreshID = AnyListID(refreshID)
-        return copy
-    }
-
-    /// 覆盖 ProviderRow 的刷新规则。
-    ///
-    /// - Parameter rule: 当前 ProviderRow 的刷新规则。
-    /// - Returns: 应用刷新规则后的 ProviderRow。
-    public func refresh(_ rule: ListRowRefreshRule) -> Self {
-        var copy = self
-        copy.rowRefreshRule = rule
-        return copy
-    }
-
-    /// 设置 ProviderRow 内容刷新时使用的 Cell 生命周期和布局行为。
-    ///
-    /// Provider 返回的 Cell 类型发生变化时，必须同时改变 `presentationID`，使
-    /// diffable snapshot 执行 delete + insert；reload 不能代替展示 identity 变化。
-    ///
-    /// - Parameters:
-    ///   - trigger: 触发内容刷新的条件。
-    ///   - scope: 默认通过快照刷新全部匹配 identity，可显式选择仅刷新可见目标。
-    ///   - action: 当前 ProviderRow 的刷新动作。
-    /// - Returns: 应用刷新动作后的 ProviderRow。
-    public func refresh(
-        when trigger: ListRefreshTrigger,
-        scope: ListRefreshScope = .allMatching,
-        action: ListRowRefreshAction = .reconfigure(layout: .none)
-    ) -> Self {
-        refresh(ListRowRefreshRule(trigger: trigger, scope: scope, action: action))
-    }
-
-    /// 设置 ProviderRow 的可见内容刷新过渡，配合 `scope: .visible` 使用。
-    public func contentTransition(_ transition: ListContentTransition) -> Self {
-        var copy = self
-        copy.rowContentTransition = transition
-        return copy
-    }
-
-    /// 绑定选中事件。
-    ///
-    /// - Parameter handler: cell 被选中时在主线程调用的闭包。
-    /// - Returns: 绑定事件后的 ProviderRow。
-    public func onSelect(_ handler: @escaping @MainActor (ListContext) -> Void) -> Self {
-        var copy = self
-        copy.rowSelectHandler = handler
-        return copy
-    }
-
-    /// 绑定展示事件。
-    ///
-    /// - Parameter handler: cell 即将展示时收到 cell 和 context 的闭包。
-    /// - Returns: 绑定事件后的 ProviderRow。
-    /// - Note: 由 UIKit willDisplay 触发，可能随复用多次调用；测量视图不触发。
-    public func onAppear(_ handler: @escaping @MainActor (UICollectionViewCell, ListContext) -> Void) -> Self {
-        var copy = self
-        copy.rowDisplayHandler = handler
-        return copy
-    }
-
-    /// 绑定结束展示事件。
-    ///
-    /// - Parameter handler: cell 结束展示时收到 cell 和 context 的闭包。
-    /// - Returns: 绑定事件后的 ProviderRow。
-    /// - Note: 由 UIKit didEndDisplaying 触发，可能随复用多次调用。
-    public func onDisappear(_ handler: @escaping @MainActor (UICollectionViewCell, ListContext) -> Void) -> Self {
-        var copy = self
-        copy.rowEndDisplayHandler = handler
-        return copy
-    }
-
-    /// 将当前描述转换为指定分区中的类型擦除条目集合。
-    ///
-    /// - Parameter sectionID: 条目所属分区的稳定标识符。
-    @MainActor public func eraseToAnyListRows<SectionID>(sectionID: SectionID) -> [AnyListRow]
-        where SectionID: Hashable & Sendable
-    {
-        let identity = AnyListIdentity(
-            sectionID: AnyListID(sectionID),
-            rowID: AnyListID(id),
-            presentationID: presentationID,
-            variant: rowVariant
-        )
-
-        return [
-            AnyListRow(
-                identity: identity,
-                refreshID: rowRefreshID,
-                refreshRule: rowRefreshRule,
-                isSelected: nil,
-                isSelectionDisabled: false,
-                isFocusable: nil,
-                selectionFollowsFocus: nil,
-                isSpringLoadingEnabled: nil,
-                showsOutlineDisclosure: false,
-                contentTransition: rowContentTransition,
-                outlineAnimation: .automatic,
-                register: registerProvider,
-                cellProvider: cellProvider,
-                configureVisibleCell: visibleCellConfigurator,
-                selectHandler: rowSelectHandler,
-                deselectHandler: nil,
-                selectionChangeHandler: nil,
-                highlightChangeHandler: nil,
-                primaryActionHandler: nil,
-                displayHandler: rowDisplayHandler,
-                endDisplayHandler: rowEndDisplayHandler,
-                prefetchHandler: nil,
-                cancelPrefetchHandler: nil,
-                contextMenuProvider: nil,
-                contextMenuHighlightPreviewProvider: nil,
-                contextMenuDismissalPreviewProvider: nil,
-                contextMenuCommitHandler: nil,
-                contextMenuWillDisplayHandler: nil,
-                contextMenuWillEndHandler: nil,
-                leadingSwipeActionsProvider: nil,
-                trailingSwipeActionsProvider: nil,
-                moveHandler: nil
-            )
-        ]
-    }
 }

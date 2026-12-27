@@ -18,7 +18,7 @@
 
 麦位页引入 `SeatRowID(seatIndex, variant, camp)`：
 
-- `SeatPositionInfo` 只作为 Row model/refreshID，不作为 row identity。
+- `SeatPositionInfo` 只作为 Row model/`refreshRule.id`，不作为 row identity。
 - PK 红蓝阵营用 `camp` 区分同号麦位。
 - 普通麦位、PK 主持位、PK 成员位用 `variant` 区分展示 cell。
 

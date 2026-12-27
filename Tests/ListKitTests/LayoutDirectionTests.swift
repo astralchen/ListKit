@@ -37,7 +37,7 @@ final class LayoutDirectionTests: XCTestCase {
         guard #available(iOS 17.0, *) else { return }
         let parent = UIView()
         let table = UITableView()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         controller.view.addSubview(parent)
@@ -225,7 +225,7 @@ final class LayoutDirectionTests: XCTestCase {
     func testTableSwitchUpdatesVisibleLeadingConstraintAndKeepsScrollPosition() throws {
         let table = UITableView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
         table.contentInsetAdjustmentBehavior = .never
-        let window = UIWindow(frame: table.frame)
+        let window = makeTestWindow(frame: table.frame)
         let controller = UIViewController()
         window.rootViewController = controller
         controller.view.addSubview(table)

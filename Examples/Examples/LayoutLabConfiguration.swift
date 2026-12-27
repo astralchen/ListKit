@@ -13,6 +13,7 @@ enum LayoutLabElementKind {
 struct LayoutLabConfiguration: Hashable {
     enum Scene: String, CaseIterable {
         case normal = "Normal", cards = "Cards", tags = "Tags", banner = "Banner", badges = "Measured badges"
+        case lifecycle = "Lifecycle"
         case centered = "Centered", page = "2×3", mixedSections = "Mixed sections", nativeList = "Native list"
         var title: String {
             switch self {
@@ -20,6 +21,7 @@ struct LayoutLabConfiguration: Hashable {
             case .cards: "逐组停靠卡片"
             case .tags: "内容自适应标签"
             case .badges: "自适应多行／列徽标"
+            case .lifecycle: "滚动观察首行与附属视图的显示和离屏"
             case .banner: "整页 Banner"
             case .centered: "居中分页"
             case .page: "两轨道 × 三行／列"
@@ -53,7 +55,15 @@ struct LayoutLabConfiguration: Hashable {
     var limitMaximum = false
     var expanded = false
 
+    var showsBadges: Bool { scene == .badges || scene == .lifecycle }
+    var pinsHeader: Bool { scene != .lifecycle && pinHeaders }
     var outerAxis: ListAxis { horizontal ? .horizontal : .vertical }
+    @MainActor var headerKind: String {
+        showsBadges ? UICollectionView.elementKindSectionHeader : LayoutLabElementKind.title
+    }
+    @MainActor var footerKind: String {
+        showsBadges ? UICollectionView.elementKindSectionFooter : LayoutLabElementKind.summary
+    }
     var titleExtent: Int { horizontal ? 100 : 44 }
     var summaryExtent: Int { horizontal ? 100 : 36 }
     var sectionCount: Int { scene == .mixedSections ? 3 : 1 }
@@ -78,7 +88,8 @@ struct LayoutLabConfiguration: Hashable {
             return "\(track)。\(sizing == .estimated ? "默认 estimated(44)，最终尺寸由文字测量。" : sizing.rawValue + " 主轴尺寸。")"
         case .cards: return "固定 92 pt，按 viewport 计算每组容量；停靠在 group 起始边缘。"
         case .tags: return "默认 estimated(44)，根据文字测量内容主轴；增加内容可观察尺寸变化。"
-        case .badges: return "每组 3 行／列，内容自适应并带独立徽标；点击徽标可核对所属 item。"
+        case .lifecycle: return "滚动到底再返回，观察首行、页眉、页脚和首个徽标的显示／离屏次数。"
+        case .badges: return "每组 3 行／列。点按 Header、Footer 或红色徽标，查看点击次数和位置。"
         case .banner: return "单 item 填满一个 viewport group，按整页滚动。"
         case .centered: return "group 占 viewport 的 84%，滚动后居中停靠。"
         case .page: return "每组最多 6 项，fillGroup 扣除组内间距后等分；尾组保留空位。"
@@ -118,6 +129,7 @@ struct LayoutLabConfiguration: Hashable {
                          grouping: .count(lines: lines), alignment: alignment)
         }
         switch scene {
+        case .lifecycle: return .init(trackCount: 2, size: .fixed(112))
         case .badges: return .init(trackCount: 2, size: .estimated, crossExtent: 210,
                                   trackSpacing: 10, lineSpacing: 12, groupSpacing: 20,
                                   grouping: .count(lines: 3), orthogonal: .continuous)
@@ -141,10 +153,41 @@ struct LayoutLabConfiguration: Hashable {
                      + (expanded ? " 增加内容后会重新测量单元格。较长的文字在纵向布局中换行，在横向布局中扩展宽度。" : ""), sizingAxis: measured ? axis : nil)
     }
 
-    var code: String {
+    @MainActor var code: String {
         let axis = horizontal ? ".horizontal" : ".vertical"
+        let headerKindCode = showsBadges ? "UICollectionView.elementKindSectionHeader" : "\"\(headerKind)\""
+        let footerKindCode = showsBadges ? "UICollectionView.elementKindSectionFooter" : "\"\(footerKind)\""
+        let eventCode = showsBadges ? """
+        enum DemoDisplayEvent: ListEvent {
+            case appear, disappear
+
+            @MainActor static func appeared(_ context: any ListEventContext) {
+                context.send(Self.appear)
+            }
+
+            @MainActor static func disappeared(_ context: any ListEventContext) {
+                context.send(Self.disappear)
+            }
+        }
+        adapter.onEvent(DemoDisplayEvent.self) { event, context in
+            print(event, context.supplementaryRole, context.indexPath)
+        }
+
+        struct DemoSupplementaryTap: ListEvent {
+            let role: ListSupplementaryRole
+
+            @MainActor static func send(_ context: any ListEventContext) {
+                guard let role = context.supplementaryRole else { return }
+                context.send(Self(role: role))
+            }
+        }
+        adapter.onEvent(DemoSupplementaryTap.self) { tap, context in
+            print(tap.role, context.indexPath)
+        }
+
+        """ : ""
         var text = """
-        let layout = adapter.makeCompositionalLayout(
+        \(eventCode)let layout = adapter.makeCompositionalLayout(
             configuration: .init(scrollDirection: \(axis))
         )
         collectionView.collectionViewLayout = layout
@@ -152,14 +195,34 @@ struct LayoutLabConfiguration: Hashable {
         // 预览容器：\(narrow ? (horizontal ? "高度 240 pt" : "宽度 240 pt") : "填充可用安全区域")，由宿主 Auto Layout 约束。
         // item 默认 estimated(44)，trackSpacing / lineSpacing 默认 0，groupSpacing 默认 nil 跟随 lineSpacing。
         // cell 需实现 self-sizing；预览中的数字是实际 bounds 尺寸。
-        // Row 内容变化使用 refreshID，并声明 .reconfigure(layout: .invalidate)。
+        // Row 使用 .refresh(id: item, action: .reconfigure(layout: .invalidate)) 更新内容并重测布局。
         adapter.apply(transaction: .disabled) {
         """
         for section in 0..<sectionCount {
             let layoutCode = scene == .nativeList ? "UIKitListLayout(appearance: .insetGrouped)" : recipe(section: section).code
-            text += "\n    ListSection(\(section)) {\n        // \(count) 个 Row，内容\(expanded ? "已增加" : "未增加")。\n    }\n    .layout {\n"
+            text += "\n    ListSection(\(section)) {\n        // \(count) 个 Row，内容\(expanded ? "已增加" : "未增加")。"
+            if showsBadges {
+                text += """
+
+                        for index in 0..<\(count) {
+                            let item = configuration.item(index: index, section: \(section))
+                            let row = Row(index, model: item, cell: LayoutLabCell.self) { cell, item, _ in
+                                cell.configure(item)
+                            }
+                            .refresh(id: item, action: .reconfigure(layout: .invalidate))
+                            if index == 0 {
+                                row.variant("lifecycle")
+                                    .onAppear(DemoDisplayEvent.appeared)
+                                    .onDisappear(DemoDisplayEvent.disappeared)
+                            } else {
+                                row
+                            }
+                        }
+                """
+            }
+            text += "\n    }\n    .layout {\n"
             text += layoutCode.split(separator: "\n", omittingEmptySubsequences: false).map { "        " + $0 }.joined(separator: "\n")
-            if scene == .badges {
+            if showsBadges {
                 text += """
 
                         .itemSupplementaries {
@@ -174,11 +237,11 @@ struct LayoutLabConfiguration: Hashable {
                     text += """
 
                             .boundarySupplementaries {
-                                BoundarySupplementaryLayout(kind: "\(LayoutLabElementKind.title)",
+                                BoundarySupplementaryLayout(kind: \(headerKindCode),
                                     mainAxisSize: .fixed(\(titleExtent)), sizingAxis: \(axis),
                                     alignment: \(horizontal ? ".leading" : ".top"))
-                                    .pinToVisibleBounds(\(pinHeaders))
-                                BoundarySupplementaryLayout(kind: "\(LayoutLabElementKind.summary)",
+                                    .pinToVisibleBounds(\(pinsHeader))
+                                BoundarySupplementaryLayout(kind: \(footerKindCode),
                                     mainAxisSize: .fixed(\(summaryExtent)), sizingAxis: \(axis),
                                     alignment: \(horizontal ? ".trailing" : ".bottom"))
                             }
@@ -187,23 +250,42 @@ struct LayoutLabConfiguration: Hashable {
                 text += "\n            .decorationItems { DecorationItemLayout(kind: \"\(LayoutLabElementKind.card)\") }"
             }
             text += "\n    }"
-            if section == 0 && scene != .nativeList {
-                let badgeContent = scene == .badges ? """
-
-                        SectionSupplementary(LayoutLabBadge.self, kind: "lab.badge") { view, context in
-                            view.configure(item: context.indexPath.item)
-                        }
-                """ : ""
+            if showsBadges {
                 text += """
 
                     .supplementaries {
-                        SectionSupplementary(LayoutLabHeader.self, kind: "\(LayoutLabElementKind.title)") { view, _ in
+                        SectionSupplementary(kind: \(headerKindCode), view: LayoutLabHeader.self) { view, _ in
+                            view.configure(text: "点按 Header · \(count) 项", identifier: "lab-header", isButton: true)
+                        }
+                        .refresh(id: \(count))
+                        .onTapGesture(DemoSupplementaryTap.send)
+                        .onAppear(DemoDisplayEvent.appeared)
+                        .onDisappear(DemoDisplayEvent.disappeared)
+                        SectionSupplementary(kind: \(footerKindCode), view: LayoutLabHeader.self) { view, _ in
+                            view.configure(text: "点按 Footer", identifier: "lab-footer", isButton: true)
+                        }
+                        .onTapGesture(DemoSupplementaryTap.send)
+                        .onAppear(DemoDisplayEvent.appeared)
+                        .onDisappear(DemoDisplayEvent.disappeared)
+                        SectionSupplementary(kind: "lab.badge", view: LayoutLabBadge.self) { view, context in
+                            view.configure(item: context.indexPath.item)
+                        }
+                        .onTapGesture(DemoSupplementaryTap.send)
+                        .onAppear(DemoDisplayEvent.appeared)
+                        .onDisappear(DemoDisplayEvent.disappeared)
+                    }
+                """
+            } else if section == 0 && scene != .nativeList {
+                text += """
+
+                    .supplementaries {
+                        SectionSupplementary(kind: \(headerKindCode), view: LayoutLabHeader.self) { view, _ in
                             view.configure(text: "lab.title · \(count)", identifier: "lab-title")
                         }
-                        .refreshID(\(count))
-                        SectionSupplementary(LayoutLabHeader.self, kind: "\(LayoutLabElementKind.summary)") { view, _ in
+                        .refresh(id: \(count))
+                        SectionSupplementary(kind: \(footerKindCode), view: LayoutLabHeader.self) { view, _ in
                             view.configure(text: "lab.summary", identifier: "lab-summary")
-                        }\(badgeContent)
+                        }
                     }
                 """
             }

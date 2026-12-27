@@ -2,6 +2,115 @@ import XCTest
 
 @MainActor
 final class AdminTableSelectionUITests: XCTestCase {
+    func testNativeMoveKeepsRowOrderAfterApplyingMoreRows() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCUIDevice.shared.orientation = .portrait
+        app.tabBars["design-scheme-tabs"].buttons["Admin Table"].tap()
+        let table = app.tables["admin-table-demo-table"]
+        let edit = app.buttons["admin-table-reorder"]
+        let first = table.cells["admin-event-mod-1"]
+        let third = table.cells["admin-event-mod-3"]
+        XCTAssertTrue(third.waitForExistence(timeout: 5))
+        XCTAssertLessThan(first.frame.midY, third.frame.midY)
+        edit.tap()
+
+        // 按住行尾的系统排序手柄，拖到第三行下半部。
+        let handle = first.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5))
+        let target = third.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.85))
+        handle.press(forDuration: 0.3, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.5)
+        XCTAssertGreaterThan(first.frame.midY, third.frame.midY, table.debugDescription)
+        edit.tap()
+        table.buttons.matching(identifier: "admin-load-more").firstMatch.tap()
+        XCTAssertTrue(table.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '14 active'"))
+            .firstMatch.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(first.frame.midY, third.frame.midY)
+    }
+
+    func testRowHeaderAndFooterLifecycleWhileScrolling() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCUIDevice.shared.orientation = .portrait
+        app.tabBars["design-scheme-tabs"].buttons["Admin Table"].tap()
+        let table = app.tables["admin-table-demo-table"]
+        table.buttons.matching(identifier: "admin-load-more").firstMatch.tap()
+        try verifyLifecycleScroll(
+            app: app, list: table, firstRow: table.cells["admin-event-mod-1"], name: "table",
+            top: table.staticTexts.matching(identifier: "admin-lifecycle-top").firstMatch,
+            bottom: table.staticTexts.matching(identifier: "admin-lifecycle-bottom").firstMatch,
+            includesBadge: false)
+    }
+
+    func testSectionHeaderAndFooterRespondToIndependentTaps() {
+        continueAfterFailure = false
+        let originalOrientation = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = originalOrientation
+        }
+        let tabs = app.tabBars["design-scheme-tabs"]
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        tabs.buttons["Admin Table"].tap()
+        let table = app.tables["admin-table-demo-table"]
+        XCTAssertTrue(table.waitForExistence(timeout: 5))
+        let header = table.staticTexts.matching(identifier: "moderation-header-taps").firstMatch
+        let footer = table.staticTexts.matching(identifier: "moderation-footer-taps").firstMatch
+        let rows = (1...3).map { table.cells["admin-event-mod-\($0)"] }
+
+        func check(_ element: XCUIElement, _ label: String, line: UInt = #line) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                element.exists && element.label == label
+            }, object: nil)
+            if XCTWaiter.wait(for: [ready], timeout: 8) != .completed {
+                capture("Expected \(label)")
+                XCTFail("Expected \(label). \(table.debugDescription)", line: line)
+            }
+        }
+        func tap(_ label: XCUIElement) {
+            // 手势绑在分区视图上，提示文字本身不参与命中测试。
+            let frame = label.frame
+            let bounds = table.frame
+            table.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY))
+                .tap()
+        }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+
+        capture("Admin table before tapping")
+        check(header, "Tap header")
+        XCTAssertEqual(rows.map(\.isSelected), [true, false, true])
+        tap(header)
+        check(header, "Header taps: 1")
+        capture("Admin header after tap")
+
+        table.swipeUp()
+        check(footer, "Tap footer")
+        tap(footer)
+        check(footer, "Footer taps: 1")
+        tap(footer)
+        check(footer, "Footer taps: 2")
+        capture("Admin footer after two taps")
+
+        table.swipeDown()
+        check(header, "Header taps: 1")
+        tap(header)
+        check(header, "Header taps: 2")
+        XCTAssertEqual(rows.map(\.isSelected), [true, false, true])
+        capture("Admin header after scrolling back")
+    }
+
     func testAdminTableSupportsIndependentMultipleSelection() {
         runSelectionScenario(holdingRefreshes: false)
     }

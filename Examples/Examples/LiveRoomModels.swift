@@ -142,14 +142,14 @@ struct ApplyDiagnostics: Hashable, Sendable {
     var deletedRowCount: Int = 0
     var movedRowCount: Int = 0
     var keptRowCount: Int = 0
-    var rowRefreshIDChangedCount: Int = 0
+    var rowIDChangedCount: Int = 0
     var visibleReconfiguredRowCount: Int = 0
     var contentTransitionCount: Int = 0
     var anchorCompensation: CGFloat = 0
     var lastCompletionState: String = "submitted"
     var diagnosticsIssueCount: Int = 0
-    var prefetchedItemCount: Int = 0
-    var cancelledPrefetchItemCount: Int = 0
+    var prefetchedRowCount: Int = 0
+    var cancelledPrefetchRowCount: Int = 0
 
     var refreshVersion: Int {
         var hasher = Hasher()
@@ -163,14 +163,14 @@ struct ApplyDiagnostics: Hashable, Sendable {
         hasher.combine(deletedRowCount)
         hasher.combine(movedRowCount)
         hasher.combine(keptRowCount)
-        hasher.combine(rowRefreshIDChangedCount)
+        hasher.combine(rowIDChangedCount)
         hasher.combine(visibleReconfiguredRowCount)
         hasher.combine(contentTransitionCount)
         hasher.combine(anchorCompensation)
         hasher.combine(lastCompletionState)
         hasher.combine(diagnosticsIssueCount)
-        hasher.combine(prefetchedItemCount)
-        hasher.combine(cancelledPrefetchItemCount)
+        hasher.combine(prefetchedRowCount)
+        hasher.combine(cancelledPrefetchRowCount)
         return hasher.finalize()
     }
 
@@ -179,7 +179,7 @@ struct ApplyDiagnostics: Hashable, Sendable {
     }
 
     var refreshText: String {
-        "\(lastCompletionState)  refreshID \(rowRefreshIDChangedCount)  visible \(visibleReconfiguredRowCount)  transition \(contentTransitionCount)  anchor \(Int(anchorCompensation.rounded()))"
+        "\(lastCompletionState)  id changes \(rowIDChangedCount)  visible \(visibleReconfiguredRowCount)  transition \(contentTransitionCount)  anchor \(Int(anchorCompensation.rounded()))"
     }
 }
 

@@ -42,16 +42,16 @@ final class CollectionListAdapterLifecycleTests: XCTestCase {
         view = nil
         XCTAssertNil(releasedView)
         var states: [ListApplyCompletionState] = []
-        let reload = adapter.reloadAll(transaction: .disabled) {
+        let reload = adapter.refresh(.all, transaction: .disabled) {
             states.append($0.animation.completionState)
         }
-        let reconfigure = adapter.reconfigureRows(forRowIDs: [1, 1, 2], transaction: .disabled) {
+        let reconfigure = adapter.refresh([.row(1), .row(1), .row(2)], transaction: .disabled) {
             states.append($0.animation.completionState)
         }
-        let rows = adapter.reloadRows(forRowID: 1, transaction: .disabled) {
+        let rows = adapter.refresh(.row(1), action: .reload, transaction: .disabled) {
             states.append($0.animation.completionState)
         }
-        let sections = adapter.reloadSections([0, 0], transaction: .disabled) {
+        let sections = adapter.refresh([.section(0), .section(0)], transaction: .disabled) {
             states.append($0.animation.completionState)
         }
         XCTAssertEqual(states, Array(repeating: .cancelledBeforeCommit, count: 4))
@@ -62,7 +62,7 @@ final class CollectionListAdapterLifecycleTests: XCTestCase {
         XCTAssertEqual(reconfigure.requestedTargetCount, 2)
         XCTAssertEqual(rows.requestedTargetCount, 1)
         XCTAssertEqual(sections.requestedTargetCount, 1)
-        let asyncResult = await adapter.reloadRows(forRowID: 1, transaction: .disabled)
+        let asyncResult = await adapter.refresh(.row(1), action: .reload, transaction: .disabled)
         XCTAssertEqual(asyncResult.animation.completionState, .cancelledBeforeCommit)
     }
 
@@ -98,16 +98,16 @@ final class CollectionListAdapterLifecycleTests: XCTestCase {
         adapter!.apply(transaction: serial, completion: {
             states["apply", default: []].append($0.animation.completionState)
         }) { self.sections(value: "next") }
-        adapter!.reconfigureRows(forRowID: 1, transaction: serial) {
+        adapter!.refresh(.row(1), transaction: serial) {
             states["row1", default: []].append($0.animation.completionState)
         }
-        adapter!.reconfigureRows(forRowID: 2, transaction: serial) {
+        adapter!.refresh(.row(2), transaction: serial) {
             states["row2", default: []].append($0.animation.completionState)
         }
-        adapter!.reloadSections([0], transaction: serial) {
+        adapter!.refresh(.section(0), transaction: serial) {
             states["section", default: []].append($0.animation.completionState)
         }
-        adapter!.reloadAll(transaction: serial) {
+        adapter!.refresh(.all, transaction: serial) {
             states["reload", default: []].append($0.animation.completionState)
         }
         XCTAssertTrue(states.isEmpty)

@@ -300,25 +300,25 @@ struct ListResolvedTransaction {
 
 /// identity 保持不变时，内容刷新的触发条件。
 public enum ListRefreshTrigger: Equatable, Sendable {
-    /// 未设置 `refreshID` 时每次 apply 刷新；设置后仅在值变化时刷新。
+    /// 未设置 `refreshRule.id` 时每次 apply 刷新；设置后仅在值变化时刷新。
     case automatic
-    /// 仅在新旧 `refreshID` 不相等时刷新。
-    case refreshIDChanges
+    /// 仅在新旧 `refreshRule.id` 不相等时刷新。
+    case idChanges
     /// identity 保持不变时，每次 apply 都刷新。
     case everyApply
     /// apply 不主动刷新；adapter 定向刷新仍可使用。
     case never
 }
 
-/// 自动或主动条目刷新的目标范围。
+/// Row 和附属视图的刷新范围。
 public enum ListRefreshScope: Equatable, Sendable {
-    /// 刷新当前已提交 snapshot 中所有匹配的展示身份。
+    /// 刷新所有匹配的展示身份。已配置但尚未显示的附属视图会在显示前重配。
     case allMatching
     /// 只刷新当前可见的匹配展示身份。
     case visible
 }
 
-/// Row 重配后的布局处理方式。
+/// 内容重配后的布局处理方式。
 public enum ListRefreshLayoutPolicy: Equatable, Sendable {
     /// ListKit 不额外请求布局失效。
     case none
@@ -326,75 +326,94 @@ public enum ListRefreshLayoutPolicy: Equatable, Sendable {
     case invalidate
 }
 
-/// Row 内容刷新时使用的 UIKit 生命周期。
-public enum ListRowRefreshAction: Equatable, Sendable {
+/// Row 和附属视图内容刷新时使用的 UIKit 生命周期。
+public enum ListRefreshAction: Equatable, Sendable {
     /// 重配内容，并按指定策略决定是否额外使布局失效。
-    /// 可见范围直接调用现有单元格的配置闭包，全部匹配范围使用差异快照重配。
+    /// 全部匹配的 Row 使用差异快照重配。附属视图使用配置闭包，屏幕外视图按需更新。
     /// 单独执行重配不调用 `prepareForReuse`；与其他请求合并后可能升级为重载。
     case reconfigure(layout: ListRefreshLayoutPolicy)
-    /// 请求完整 reload/configuration 路径；UIKit 不保证最终 Cell 对象地址发生变化。
+    /// Row 重载对应条目。附属视图重载整个所属分区，包括其中的 Row。
     case reload
 }
 
-/// 条目内容刷新的触发条件、目标范围与执行动作。
-public struct ListRowRefreshRule: Equatable, Sendable {
-    /// 应用列表更新时触发内容刷新的条件。默认仅在 `refreshID` 变化时刷新。
-    public var trigger: ListRefreshTrigger
-    /// 满足刷新条件后参与更新的条目范围，默认为全部匹配条目。
+/// Row 和附属视图共用的内容版本、触发条件、目标范围与执行动作。
+public struct ListRefreshRule: Equatable, Sendable {
+    /// 同一展示身份下的内容版本。版本变化不会替换节点。
+    public var id: AnyListID?
+    /// 应用列表更新时触发内容刷新的条件。默认仅在内容版本变化时刷新。
+    public var when: ListRefreshTrigger
+    /// 满足刷新条件后参与更新的范围，默认为全部匹配项。
     public var scope: ListRefreshScope
-    /// 刷新条目所采用的生命周期，默认重配内容而不额外使布局失效。
-    public var action: ListRowRefreshAction
+    /// 刷新所采用的生命周期，默认重配内容而不额外使布局失效。
+    public var action: ListRefreshAction
 
-    /// 创建条目的内容刷新规则。
+    /// 创建内容刷新规则。
     ///
     /// - Parameters:
-    ///   - trigger: 默认为 `refreshIDChanges`。同一条目未设置版本时，重复提交不会重配。
-    ///   - scope: 刷新范围，默认为 `allMatching`，由差异快照重配匹配条目。
+    ///   - id: 内容版本，默认为 `nil`。可直接复用已有规则的 id。
+    ///   - when: 默认为 `idChanges`。同一身份未设置版本时，重复提交不会重配。
+    ///   - scope: 刷新范围，默认为 `allMatching`。
     ///   - action: 执行动作，默认重配内容且不额外使布局失效。
     public init(
-        trigger: ListRefreshTrigger = .refreshIDChanges,
+        id: (any Hashable & Sendable)? = nil,
+        when: ListRefreshTrigger = .idChanges,
         scope: ListRefreshScope = .allMatching,
-        action: ListRowRefreshAction = .reconfigure(layout: .none)
+        action: ListRefreshAction = .reconfigure(layout: .none)
     ) {
-        self.trigger = trigger
+        self.id = id.map { AnyListID($0) }
+        self.when = when
         self.scope = scope
         self.action = action
     }
 
-    /// 显式选择自动触发。未设置 `refreshID` 时每次提交都重配，设置后仅在版本变化时重配。
-    public static let automatic = ListRowRefreshRule(trigger: .automatic)
+    /// 显式选择自动触发。未设置版本时每次提交都重配，设置后仅在版本变化时重配。
+    public static let automatic = ListRefreshRule(when: .automatic)
 }
 
-/// Supplementary 内容刷新时使用的 UIKit 生命周期。
-public enum ListSupplementaryRefreshAction: Equatable, Sendable {
-    /// 直接重配当前存在的 supplementary view。
-    case reconfigureVisible(layout: ListRefreshLayoutPolicy)
-    /// 重载所属 Section，会连带重载其中的 Row。
-    case reloadSection
+/// 支持声明内容刷新规则的条目和附属视图。
+public protocol ListRefreshConfigurable {
+    /// 当前声明的刷新规则，包括可选的内容版本。
+    var refreshRule: ListRefreshRule { get }
+
+    /// 替换完整规则，包括内容版本。
+    func refresh(_ rule: ListRefreshRule) -> Self
 }
 
-/// 附属视图内容刷新的触发条件与执行动作。
-public struct ListSupplementaryRefreshRule: Equatable, Sendable {
-    /// 应用列表更新时触发附属视图刷新的条件，默认为 `automatic`。
-    public var trigger: ListRefreshTrigger
-    /// 刷新附属视图所采用的生命周期，默认重配当前可见视图。
-    public var action: ListSupplementaryRefreshAction
-
-    /// 创建附属视图的内容刷新规则。
-    ///
-    /// - Parameters:
-    ///   - trigger: 刷新触发条件，默认为 `automatic`。
-    ///   - action: 执行动作，默认重配可见视图且不额外使布局失效。
-    public init(
-        trigger: ListRefreshTrigger = .automatic,
-        action: ListSupplementaryRefreshAction = .reconfigureVisible(layout: .none)
-    ) {
-        self.trigger = trigger
-        self.action = action
+public extension ListRefreshConfigurable {
+    /// 设置内容版本，传入 nil 可清除版本。未指定的字段沿用当前规则。
+    func refresh(
+        id: (any Hashable & Sendable)?,
+        when: ListRefreshTrigger? = nil,
+        scope: ListRefreshScope? = nil,
+        action: ListRefreshAction? = nil
+    ) -> Self {
+        let current = refreshRule
+        return refresh(ListRefreshRule(
+            id: id,
+            when: when ?? current.when,
+            scope: scope ?? current.scope,
+            action: action ?? current.action
+        ))
     }
 
-    /// 使用自动触发和可见视图内容重配的规则，不额外使布局失效。
-    public static let automatic = ListSupplementaryRefreshRule()
+    /// 修改触发条件，保留版本与未指定的字段。
+    func refresh(
+        when: ListRefreshTrigger,
+        scope: ListRefreshScope? = nil,
+        action: ListRefreshAction? = nil
+    ) -> Self {
+        refresh(id: refreshRule.id, when: when, scope: scope, action: action)
+    }
+
+    /// 修改刷新范围，也可同时指定动作。
+    func refresh(scope: ListRefreshScope, action: ListRefreshAction? = nil) -> Self {
+        refresh(id: refreshRule.id, scope: scope, action: action)
+    }
+
+    /// 只修改刷新动作。
+    func refresh(action: ListRefreshAction) -> Self {
+        refresh(id: refreshRule.id, action: action)
+    }
 }
 
 /// diffable snapshot 的提交方式。
@@ -562,12 +581,12 @@ public struct ListApplySummary: Equatable, Sendable {
     public let movedRowCount: Int
     /// 新旧 snapshot 中都存在的 Row 数量。
     public let keptRowCount: Int
-    /// 新旧 snapshot 中都存在、且 `refreshID` 发生变化的 Row 数量。
-    public let rowRefreshIDChangedCount: Int
-    /// 新旧 snapshot 中都存在、且 `refreshID` 发生变化的 supplementary 数量。
+    /// 新旧 snapshot 中都存在、且 `refreshRule.id` 发生变化的 Row 数量。
+    public let rowIDChangedCount: Int
+    /// 新旧 snapshot 中都存在、且 `refreshRule.id` 发生变化的 supplementary 数量。
     ///
     /// Collection supplementary view，以及 Table header/footer，都会按 supplementary 统计。
-    public let supplementaryRefreshIDChangedCount: Int
+    public let supplementaryIDChangedCount: Int
     /// 本次 apply 规划或实际执行的刷新动作。
     public let refreshMetrics: ListRefreshMetrics
     /// 本次 apply 在 diffable 提交前发现的 diagnostics 问题。
@@ -585,8 +604,8 @@ public struct ListApplySummary: Equatable, Sendable {
         deletedRowCount: Int = 0,
         movedRowCount: Int = 0,
         keptRowCount: Int = 0,
-        rowRefreshIDChangedCount: Int = 0,
-        supplementaryRefreshIDChangedCount: Int = 0,
+        rowIDChangedCount: Int = 0,
+        supplementaryIDChangedCount: Int = 0,
         refreshMetrics: ListRefreshMetrics = .zero,
         diagnosticsIssues: [ListDiagnosticsIssue] = [],
         animation: ListAnimationSummary = ListAnimationSummary()
@@ -599,8 +618,8 @@ public struct ListApplySummary: Equatable, Sendable {
         self.deletedRowCount = deletedRowCount
         self.movedRowCount = movedRowCount
         self.keptRowCount = keptRowCount
-        self.rowRefreshIDChangedCount = rowRefreshIDChangedCount
-        self.supplementaryRefreshIDChangedCount = supplementaryRefreshIDChangedCount
+        self.rowIDChangedCount = rowIDChangedCount
+        self.supplementaryIDChangedCount = supplementaryIDChangedCount
         self.refreshMetrics = refreshMetrics
         self.diagnosticsIssues = diagnosticsIssues
         self.animation = animation
@@ -608,7 +627,7 @@ public struct ListApplySummary: Equatable, Sendable {
 }
 
 extension ListApplySummary {
-    /// 未提交的终止结果可覆盖刷新指标，同时保留声明差异和诊断信息。
+    /// 更新动画状态和可选的刷新指标，同时保留声明差异和诊断信息。
     func replacingAnimation(
         _ animation: ListAnimationSummary,
         refreshMetrics: ListRefreshMetrics? = nil
@@ -622,8 +641,8 @@ extension ListApplySummary {
             deletedRowCount: deletedRowCount,
             movedRowCount: movedRowCount,
             keptRowCount: keptRowCount,
-            rowRefreshIDChangedCount: rowRefreshIDChangedCount,
-            supplementaryRefreshIDChangedCount: supplementaryRefreshIDChangedCount,
+            rowIDChangedCount: rowIDChangedCount,
+            supplementaryIDChangedCount: supplementaryIDChangedCount,
             refreshMetrics: refreshMetrics ?? self.refreshMetrics,
             diagnosticsIssues: diagnosticsIssues,
             animation: animation
@@ -631,12 +650,12 @@ extension ListApplySummary {
     }
 }
 
-/// 一次主动条目或分区刷新的提交与完成摘要。
+/// 一次主动刷新列表、分区、条目或附属视图的提交与完成摘要。
 public struct ListRefreshSummary: Equatable, Sendable {
-    /// 请求中去重后的业务条目标识符或分区标识符数量。
+    /// 去重后的请求目标数量。页眉、页脚和条目即使使用相同 ID 也是不同目标。
     public let requestedTargetCount: Int
     /// 在执行时的快照与刷新范围内匹配到的展示身份或分区数量。
-    /// 一个业务条目标识符可匹配多个展示身份，因此此值可能大于请求目标数。
+    /// 同一身份可被多个目标选中，也可以由一个目标匹配多个分区中的身份。整表刷新完成时计为一个目标。
     public let matchedTargetCount: Int
     /// 本次刷新规划或执行的各类动作计数。
     public let refreshMetrics: ListRefreshMetrics

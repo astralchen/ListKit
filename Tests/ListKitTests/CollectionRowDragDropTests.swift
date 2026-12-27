@@ -5,6 +5,53 @@ import XCTest
 
 @MainActor
 final class CollectionRowDragDropTests: XCTestCase {
+    func testTableDragAndDropFollowTheDisplayedCellAndNativeOverrides() async throws {
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let table = UITableView(frame: window.bounds)
+        controller.view.addSubview(table)
+        let adapter = TableListAdapter<Int>(tableView: table)
+        var delivered: [NSItemProvider] = []
+        let text = NSItemProvider(object: "text" as NSString)
+        let row = TableRow(1, model: (), cell: UITableViewCell.self) { _, _, _ in }
+        await adapter.apply(transaction: .disabled) {
+            TableSection(0) {
+                row.onDrag { text }.onDrop(of: [.plainText]) { delivered = $0 }.onMove { _, _ in }
+            }
+        }
+        table.layoutIfNeeded()
+        let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        func drag() -> UIDragInteraction? {
+            cell.interactions.compactMap { $0 as? UIDragInteraction }.first { $0.delegate is ListRowDragDrop }
+        }
+        func drop() -> UIDropInteraction? {
+            cell.interactions.compactMap { $0 as? UIDropInteraction }.first { $0.delegate is ListRowDragDrop }
+        }
+        let interaction = try XCTUnwrap(drag())
+        let session = TestDragSession()
+        session.point = CGPoint(x: cell.bounds.midX, y: cell.bounds.midY)
+        let items = try XCTUnwrap(interaction.delegate?.dragInteraction(interaction, itemsForBeginning: session))
+        XCTAssertEqual(items.map(\.itemProvider), [text])
+        var native: NativeTableDragDelegate? = NativeTableDragDelegate()
+        adapter.dragDelegate = native
+        XCTAssertNil(drag())
+        let destination = try XCTUnwrap(drop())
+        let delegate = try XCTUnwrap(destination.delegate as? ListRowDragDrop)
+        let incoming = TestDropSession()
+        incoming.items = items
+        XCTAssertEqual(delegate.dropInteraction(destination, sessionDidUpdate: incoming).operation, .copy)
+        delegate.dropInteraction(destination, performDrop: incoming)
+        XCTAssertEqual(delivered, [text])
+        native = nil
+        XCTAssertNotNil(drag())
+        await adapter.apply(transaction: .disabled) { TableSection(0) { row } }
+        XCTAssertNil(drag())
+        XCTAssertNil(drop())
+    }
+
     func testNativeOverrideReleaseRestoresVisibleRowWithoutApply() async throws {
         let fixture = Fixture()
         defer { fixture.window.isHidden = true }
@@ -23,10 +70,10 @@ final class CollectionRowDragDropTests: XCTestCase {
         list.layoutIfNeeded()
         let cell = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: 0)))
         func drag() -> UIDragInteraction? {
-            cell.interactions.compactMap { $0 as? UIDragInteraction }.first { $0.delegate is CollectionRowDragDrop }
+            cell.interactions.compactMap { $0 as? UIDragInteraction }.first { $0.delegate is ListRowDragDrop }
         }
         func drop() -> UIDropInteraction? {
-            cell.interactions.compactMap { $0 as? UIDropInteraction }.first { $0.delegate is CollectionRowDragDrop }
+            cell.interactions.compactMap { $0 as? UIDropInteraction }.first { $0.delegate is ListRowDragDrop }
         }
         XCTAssertNotNil(drag())
         XCTAssertNotNil(drop())
@@ -77,8 +124,8 @@ final class CollectionRowDragDropTests: XCTestCase {
         }
         fixture.list.layoutIfNeeded()
         let cell = try XCTUnwrap(fixture.list.cellForItem(at: IndexPath(item: 0, section: 0)))
-        let drop = try XCTUnwrap(cell.interactions.compactMap { $0 as? UIDropInteraction }.first { $0.delegate is CollectionRowDragDrop })
-        let delegate = try XCTUnwrap(drop.delegate as? CollectionRowDragDrop)
+        let drop = try XCTUnwrap(cell.interactions.compactMap { $0 as? UIDropInteraction }.first { $0.delegate is ListRowDragDrop })
+        let delegate = try XCTUnwrap(drop.delegate as? ListRowDragDrop)
         let session = TestDropSession()
         session.items = [UIDragItem(itemProvider: NSItemProvider(object: UIImage()))]
         XCTAssertFalse(delegate.dropInteraction(drop, canHandle: session))
@@ -106,7 +153,7 @@ final class CollectionRowDragDropTests: XCTestCase {
     }
 
     @MainActor private final class Fixture {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
         let list: UICollectionView
         let adapter: CollectionListAdapter<Int>
 
@@ -153,5 +200,12 @@ private final class NativeDragDelegate: NSObject, UICollectionViewDragDelegate, 
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: any UICollectionViewDropCoordinator) {}
     func collectionView(
         _ collectionView: UICollectionView, itemsForBeginning session: any UIDragSession, at indexPath: IndexPath
+    ) -> [UIDragItem] { [] }
+}
+
+@MainActor
+private final class NativeTableDragDelegate: NSObject, UITableViewDragDelegate {
+    func tableView(
+        _ tableView: UITableView, itemsForBeginning session: any UIDragSession, at indexPath: IndexPath
     ) -> [UIDragItem] { [] }
 }

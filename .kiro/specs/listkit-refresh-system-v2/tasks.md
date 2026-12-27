@@ -3,7 +3,7 @@
 - [x] 新增 Row 与 Supplementary 正交刷新类型，删除旧 policy 和 apply 级策略。
 - [x] 迁移节点快照和共享 planner，加入 Section reload 覆盖与动作优先级。
 - [x] 收敛 `ListRefreshMetrics`、`ListApplySummary` 和 `ListRefreshSummary`。
-- [x] 用共享 scheduler 统一 apply、Row、Section 和 reloadAll 排队。
+- [x] 用共享 scheduler 统一 apply、Row、Section 和 refresh(.all) 排队。
 - [x] 保存 per-subscriber 目标/action，并接入 async cancellation bridge。
 - [x] 分离 visible 与 allMatching UIKit 后端，汇总单次显式布局。
 - [x] 保留 Collection outline 当前 expansion state。

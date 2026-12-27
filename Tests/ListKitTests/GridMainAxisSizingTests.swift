@@ -271,7 +271,7 @@ private final class SizingFixture {
         }
         collection.dataSource = source
         let controller = UIViewController()
-        window = UIWindow(frame: rect)
+        window = makeTestWindow(frame: rect)
         window.rootViewController = controller
         window.isHidden = false
         controller.view.addSubview(collection)

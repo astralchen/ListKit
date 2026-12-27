@@ -100,12 +100,12 @@ final class WaterfallDemoViewController: UIViewController {
                         Row(model: card, cell: WaterfallHorizontalCardCell.self) { cell, card, _ in
                             cell.configure(title: card.title, detail: card.expanded ? "沿着新的路线，记录更多喜欢的瞬间" : "片刻 \(card.id + 1)",
                                 symbol: card.symbol, index: card.id)
-                        }.refreshID(card).refresh(when: .refreshIDChanges)
+                        }.refresh(id: card)
                             .onSelect { [weak self] card, _ in self?.toggle(card.id) }
                     } else {
                         Row(model: card, cell: WaterfallCardCell.self) { cell, card, _ in
                             cell.configure(title: card.title, detail: card.detail, symbol: card.symbol, index: card.id)
-                        }.refreshID(card).refresh(when: .refreshIDChanges)
+                        }.refresh(id: card)
                             .onSelect { [weak self] card, _ in self?.toggle(card.id) }
                     }
                 }

@@ -6,7 +6,7 @@ import XCTest
 final class ScrollIndicatorDirectionTests: XCTestCase {
     func testCollectionAndTablePreserveIndicatorConfigurationAcrossDirectionChanges() {
         for usesTable in [false, true] {
-            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
             let controller = UIViewController()
             window.rootViewController = controller
             let scroll: UIScrollView
@@ -103,7 +103,7 @@ final class ScrollIndicatorDirectionTests: XCTestCase {
     }
 
     func testSystemDirectionKeepsNativeInsetsInAnRTLCollection() {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         let collection = UICollectionView(frame: window.bounds, collectionViewLayout: UICollectionViewFlowLayout())
@@ -146,7 +146,7 @@ final class ScrollIndicatorDirectionTests: XCTestCase {
     }
 
     func testDisablingCorrectionOrDraggingWithExternalLayoutRestoresRequestedInsets() {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         let collection = UICollectionView(frame: window.bounds, collectionViewLayout: UICollectionViewFlowLayout())
@@ -182,7 +182,7 @@ final class ScrollIndicatorDirectionTests: XCTestCase {
     }
 
     func testCollectionIndicatorsBeforeFirstLayoutPreserveBusinessConfiguration() {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         let collection = UICollectionView(frame: window.bounds, collectionViewLayout: UICollectionViewFlowLayout())
@@ -246,7 +246,7 @@ final class ScrollIndicatorDirectionTests: XCTestCase {
     }
 
     func testHorizontalCollectionKeepsFirstItemVisibleAndIndicatorSettings() {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
         let controller = UIViewController()
         window.rootViewController = controller
         let collection = UICollectionView(frame: window.bounds, collectionViewLayout: UICollectionViewFlowLayout())

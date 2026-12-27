@@ -17,11 +17,11 @@ final class DeclarativeLayoutTests: XCTestCase {
                     environment: context.environment, itemSupplementaries: context.itemSupplementaries)
             }
         }
-        guard case .custom = custom.layoutSource else { return XCTFail("custom source") }
-        XCTAssertEqual(original.layoutSource, .builtIn(.gridConfiguration(GridLayout(tracks: 3))))
-        XCTAssertEqual(custom.layout {}.layoutSource, .builtIn(.defaultLayout))
+        guard case .custom = custom.layout else { return XCTFail("custom source") }
+        XCTAssertEqual(original.layout, .builtIn(.gridConfiguration(GridLayout(tracks: 3))))
+        XCTAssertEqual(custom.layout {}.layout, .builtIn(.defaultLayout))
         XCTAssertEqual(
-            original.layout { if false { GridLayout(tracks: 2) } }.layoutSource, .builtIn(.defaultLayout))
+            original.layout { if false { GridLayout(tracks: 2) } }.layout, .builtIn(.defaultLayout))
     }
 
     func testInvalidRulesAndDuplicateKindsDiagnosedBeforeApply() {
@@ -44,10 +44,10 @@ final class DeclarativeLayoutTests: XCTestCase {
 
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self, kind: "same", elementID: 1
+                1, kind: "same", view: UICollectionReusableView.self
             ) { _, _ in }
             SectionSupplementary(
-                UICollectionReusableView.self, kind: "same", elementID: 2
+                2, kind: "same", view: UICollectionReusableView.self
             ) { _, _ in }
         }
         let issues = ListDiagnostics.validate([invalid])
@@ -73,7 +73,7 @@ final class DeclarativeLayoutTests: XCTestCase {
             native
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self, kind: "badge", elementID: 0
+                0, kind: "badge", view: UICollectionReusableView.self
             ) { _, _ in }
         }
         XCTAssertTrue(ListDiagnostics.validate([section]).contains { $0.kind == .invalidLayout })
@@ -118,7 +118,7 @@ final class DeclarativeLayoutTests: XCTestCase {
 
                 } supplementaries: {
                     SectionSupplementary(
-                        UICollectionReusableView.self, kind: "badge", elementID: 0
+                        0, kind: "badge", view: UICollectionReusableView.self
                     ) { _, _ in }
                 }
             ], transaction: .disabled)
@@ -291,12 +291,12 @@ final class DeclarativeLayoutTests: XCTestCase {
 
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self,
-                kind: UICollectionView.elementKindSectionHeader, elementID: 0
+                0, kind: UICollectionView.elementKindSectionHeader,
+                view: UICollectionReusableView.self
             ) { _, _ in }
 
             SectionSupplementary(
-                UICollectionReusableView.self, kind: "badge", elementID: 0
+                0, kind: "badge", view: UICollectionReusableView.self
             ) { _, _ in }
         } decorations: {
             SectionDecoration(LayoutTestBackground.self, kind: "section-decoration")
@@ -358,7 +358,7 @@ final class LayoutFixture {
         collection.collectionViewLayout = adapter.makeCompositionalLayout(
             configuration: .init(
                 scrollDirection: horizontal ? .horizontal : .vertical, contentInsetsReference: .none))
-        window = UIWindow(frame: collection.frame)
+        window = makeTestWindow(frame: collection.frame)
         let controller = UIViewController()
         window.rootViewController = controller
         window.isHidden = false

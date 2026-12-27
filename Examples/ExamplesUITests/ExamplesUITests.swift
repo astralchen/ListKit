@@ -237,8 +237,8 @@ final class ExamplesUITests: XCTestCase {
         add(dismissed)
         item.press(forDuration: 0.7)
         XCTAssertTrue(action.waitForExistence(timeout: 3))
-        // UIKit 将菜单预览包装为独立的可访问性容器。
-        let preview = app.otherElements["Preview"].firstMatch
+        // 按预览内容定位，避免依赖 UIKit 本地化的容器名称。
+        let preview = app.otherElements.matching(NSPredicate(format: "label == %@", "Native interactions")).firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 3))
         preview.tap()
         XCTAssertTrue(action.waitForNonExistence(timeout: 3))
@@ -286,7 +286,7 @@ final class ExamplesUITests: XCTestCase {
         XCTAssertEqual(log.value as? String, "Long press a card to begin.")
         collection.cells["context-menu-preview"].press(forDuration: 0.7)
         XCTAssertTrue(action.waitForExistence(timeout: 3))
-        let preview = app.otherElements["Preview"].firstMatch
+        let preview = app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "Preview & Commit #2")).firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 3))
         let displayed = XCTAttachment(screenshot: app.screenshot())
         displayed.name = "Menu API demo configuration preview"

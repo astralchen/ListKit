@@ -54,7 +54,7 @@ let result = adapter.apply(options: .init(animatingDifferences: false)) {
     ListSection(.users) { ... }
 }
 
-print(result.summary.rowRefreshIDChangedCount)
+print(result.summary.rowIDChangedCount)
 ```
 
 ## Identity Diagnostics
@@ -75,14 +75,14 @@ print(result.summary.rowRefreshIDChangedCount)
 
 ## Apply Refresh Strategy
 
-Row 级规则由 trigger、scope 和 action 组成：
+Row 与附属视图共用 `ListRefreshRule(id:when:scope:action:)`，支持以下组合。
 
 - `.automatic + .visible`
-- `.refreshIDChanges + .allMatching`
+- `.idChanges + .allMatching`
 - `.never`
 - `.everyApply + .visible`
 
-Apply 级刷新覆盖已经删除。普通 apply 遵循节点规则；全量环境刷新使用 `reloadAll()`，
+Apply 级刷新覆盖已经删除。普通 apply 遵循节点规则；全量环境刷新使用 `refresh(.all)`，
 新描述树的 reload-data 提交使用 `applicationMode: .reloadData`。
 
 ## Model-Aware Events
@@ -184,20 +184,19 @@ Adapter 在 cell dequeue 时同步 UIKit 选中态，并在 select/deselect dele
 
 ```swift
 let header = Supplementary(
-    UICollectionView.elementKindSectionHeader,
-    id: "users-header",
+    "users-header",
+    kind: UICollectionView.elementKindSectionHeader,
     view: TitleHeaderView.self
 ) { view, context in
     view.titleLabel.text = "用户"
 }
-.refreshID(headerVersion)
-.refresh(when: .refreshIDChanges)
+.refresh(id: headerVersion, when: .idChanges)
 
 ListSection(.users) { ... }
-    .supplementary(header)
+    .supplementaries { SectionSupplementary(header) }
 ```
 
-多个 custom kind 继续通过多次 `.supplementary(kind, ...)` 追加。
+多个 kind 在同一 `.supplementaries` 闭包中声明，再次调用会替换全部声明。
 
 ## Delegate Forwarding
 

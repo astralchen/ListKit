@@ -63,7 +63,7 @@ separator inset。它在枚举到的 cell（含最后一个）和 supplementary 
 
 `separatorInsets` 默认 `.zero`；当前实现只使用 leading/trailing，分别映射到 cell 分隔线的物理 left/right，
 不自动按 RTL 交换，top/bottom 不参与计算。supplementary 分隔线始终使用零 inset。
-分隔线高度单位为点，初始化时默认取 `1 / UIScreen.main.scale`，不会随之后的窗口或显示器 scale 变化自动重算。
+分隔线高度以点为单位，默认按当前列表的 `traitCollection.displayScale` 换算为一个物理像素。显式设置 `separatorHeight` 后使用指定的点数。
 分隔线颜色保存在 layout attributes 中，因此每个 layout 实例互不影响。
 
 ## Table Header

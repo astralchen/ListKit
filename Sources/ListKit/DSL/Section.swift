@@ -18,8 +18,16 @@ public struct ListSection<SectionID> where SectionID: Hashable & Sendable {
     }
     /// 类型擦除后的 supplementary 描述。
     public internal(set) var supplementaries: [AnySupplementary]
+    /// 第一个具有标准页眉角色的附属视图。自定义 kind 可从 supplementaries 读取。
+    public var header: AnySupplementary? {
+        supplementaries.first { ListSupplementaryRole(kind: $0.kind) == .header }
+    }
+    /// 第一个具有标准页脚角色的附属视图。
+    public var footer: AnySupplementary? {
+        supplementaries.first { ListSupplementaryRole(kind: $0.kind) == .footer }
+    }
     /// 唯一布局来源。未声明时为普通列表；通过 layout builder 替换整个值。
-    public private(set) var layoutSource: ListSectionLayoutSource<SectionID>
+    public private(set) var layout: ListSectionLayoutSource<SectionID>
     /// section 选择模式，默认为根据 Row 选择意图自动解析。
     public var selectionMode: ListSelectionMode
     /// 侧边索引中展示的标题。
@@ -52,24 +60,21 @@ public struct ListSection<SectionID> where SectionID: Hashable & Sendable {
         @ListSectionLayoutBuilder<SectionID> layout: () -> ListSectionLayoutSource<SectionID>? = {
             nil
         },
-        @ListSectionSupplementaryBuilder<SectionID> supplementaries: () -> [ListSectionSupplementary<
-            SectionID
-        >] = { [] },
+        @ListSectionSupplementaryBuilder<SectionID> supplementaries: () -> [ListSectionSupplementaryBuilder<SectionID>.Element] = { [] },
         @ListLayoutArrayBuilder<SectionDecoration> decorations: () -> [SectionDecoration] = { [] }
     ) {
         self.id = id
         let outlineRoots = rows().flatMap { $0.eraseToAnyListOutlineNodes(sectionID: id) }
         self.outlineRoots = outlineRoots
         self.rows = outlineRoots.flatMap(\.flattenedRows)
-        self.supplementaries = []
-        self.layoutSource = layout() ?? .builtIn(.defaultLayout)
+        self.layout = layout() ?? .builtIn(.defaultLayout)
         self.selectionMode = .automatic
         self.indexTitle = nil
         self.allowsMultipleSelectionInteraction = false
         self.decorations = decorations()
         self.expansionChangeHandler = nil
         self.visibleItemsInvalidationHandler = nil
-        appendSectionSupplementaries(supplementaries())
+        self.supplementaries = supplementaries().map { $0.makeSupplementary(sectionID: id) }
     }
 
     /// 设置 section 在 collection view 侧边索引中的标题。
@@ -117,24 +122,10 @@ public struct ListSection<SectionID> where SectionID: Hashable & Sendable {
     /// 完整替换 supplementary 内容声明；空 builder 清空内容集合。
     /// 不修改布局几何；布局仍要求对应内容时，由正常的布局校验报告缺失绑定。
     @MainActor public func supplementaries(
-        @ListSectionSupplementaryBuilder<SectionID> _ content: () -> [ListSectionSupplementary<
-            SectionID
-        >]
+        @ListSectionSupplementaryBuilder<SectionID> _ content: () -> [ListSectionSupplementaryBuilder<SectionID>.Element]
     ) -> Self {
         var copy = self
         copy.supplementaries = content().map { $0.makeSupplementary(sectionID: id) }
-        return copy
-    }
-
-    /// 按声明顺序追加 supplementary 内容，不修改布局几何；空 builder 保留原集合。
-    /// 不去重或覆盖相同 kind，重复声明由正常的 Section 校验报告。
-    @MainActor public func addingSupplementaries(
-        @ListSectionSupplementaryBuilder<SectionID> _ content: () -> [ListSectionSupplementary<
-            SectionID
-        >]
-    ) -> Self {
-        var copy = self
-        copy.appendSectionSupplementaries(content())
         return copy
     }
 
@@ -148,7 +139,7 @@ public struct ListSection<SectionID> where SectionID: Hashable & Sendable {
         @ListSectionLayoutBuilder<SectionID> _ content: () -> ListSectionLayoutSource<SectionID>?
     ) -> Self {
         var copy = self
-        copy.layoutSource = content() ?? .builtIn(.defaultLayout)
+        copy.layout = content() ?? .builtIn(.defaultLayout)
         return copy
     }
 
@@ -182,11 +173,5 @@ public struct ListSection<SectionID> where SectionID: Hashable & Sendable {
         var copy = self
         copy.decorations += content()
         return copy
-    }
-
-    @MainActor private mutating func appendSectionSupplementaries(
-        _ items: [ListSectionSupplementary<SectionID>]
-    ) {
-        supplementaries += items.map { $0.makeSupplementary(sectionID: id) }
     }
 }

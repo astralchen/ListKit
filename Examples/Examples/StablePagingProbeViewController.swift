@@ -137,7 +137,8 @@ final class StablePagingProbeViewController: UIViewController, UICollectionViewD
             return vertical ? size.height : size.width
         }
         slots = (0..<3).map { line in
-            (0..<itemCount).filter { ($0 / 2) % 3 == line }.map { measured[$0] }.max() ?? 44
+            let indices = (0..<itemCount).filter { ($0 / 2) % 3 == line }
+            return indices.map { measured[$0] }.max() ?? 44
         }
         let actualPages = stride(from: 0, to: itemCount, by: 6).map { first in
             (0..<3).reduce(CGFloat(20)) { sum, line in

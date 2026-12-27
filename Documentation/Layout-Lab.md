@@ -15,7 +15,7 @@
 | 入口 | 行为 |
 | --- | --- |
 | 纵向 / 横向 | 切换外层滚动方向，保留轨道和参数选择；正交场景的内容方向随之反转。 |
-| 场景菜单 | 普通 Grid、Cards、Tags、Banner、Measured badges、Centered、2×3、Mixed sections、Native list。 |
+| 场景菜单 | 普通 Grid、Cards、Tags、Banner、Measured badges、Lifecycle、Centered、2×3、Mixed sections、Native list。 |
 | 容器自适应 / 240 pt | 收窄交叉轴：外层纵向时调整宽度，横向时调整高度；受当前安全区域限制。 |
 | 项目数量 | 在 17、1、0 项之间循环，观察尾组和空 Section。 |
 | 轨道选项 | 单轨道、3 条弹性轨道、3 条固定轨道、自适应轨道、混合轨道；横向显示 3 rows。 |
@@ -30,13 +30,14 @@
 
 示例初始预设使用固定 56 pt、轨道与行间距均为 10 pt，组间距默认跟随行间距，便于区分单元格。这些是示例显式配置。**库默认仍是 `.estimated(44)`，trackSpacing 与 lineSpacing 均为 0，groupSpacing 为 nil。**
 
-每个单元格底部显示实际 `bounds` 的宽 × 高。测量标签不参与 self-sizing，避免显示测量结果反过来改变布局。纵向内容会按交叉轴宽度换行；横向内容按单行文字测量宽度。复用时重新设置测量方向、换行方式和文字宽度。Row 使用 `.refreshID(item)` 和 `.refresh(when: .refreshIDChanges, action: .reconfigure(layout: .invalidate))`，让文字变化触发重新测量。
+每个单元格底部显示实际 `bounds` 的宽 × 高。测量标签不参与 self-sizing，避免显示测量结果反过来改变布局。纵向内容会按交叉轴宽度换行；横向内容按单行文字测量宽度。复用时重新设置测量方向、换行方式和文字宽度。Row 使用 `.refresh(id: item, action: .reconfigure(layout: .invalidate))`，让文字变化触发重新测量。
 
 ## 场景与组织
 
 - Cards：固定主轴 92 pt，根据 viewport 计算组容量，停靠到 group 起始边缘。
 - Tags：内容自适应尺寸，连续正交滚动。
-- Measured badges：两条轨道、每组三条 line，内容按实际尺寸测量，徽标为独立 supplementary；连续正交滚动，点击徽标显示对应 item。支持切换外层方向。测量主轴下的精确分页仍有限制，见 [徽标实现与验证](Measured-Grid-Badges.md)。
+- **Measured badges**（选中后按钮显示 **Badges**）使用两条轨道，每组三条 line，内容按实际尺寸测量，支持连续正交滚动和切换外层方向。点按 Header、Footer 和红色徽标，观察三个独立计数和最近一次点击的 section 或 item 下标。将 17 项切换为 1 项后再点，计数会继续累加。打开 **参数 / 代码** 可查看三个 `.onTapGesture` 回调。测量主轴下的精确分页仍有限制，见 [徽标实现与验证](Measured-Grid-Badges.md)。
+- **Lifecycle** 使用两条轨道和不吸顶的 Header。保持 17 项，滚动到底部再返回顶部。上方依次显示 Header、Footer、首行（Row #1）和首个红色徽标（Badge #1）的 `onAppear / onDisappear` 累计次数。首行和徽标都位于 item 0，各自独立计数。滚动到底后，两者的消失次数各加 1，回到顶部时出现次数各加 1。**参数 / 代码** 同步展示四个声明的生命周期回调。
 - Banner：单 item 填满 viewport group，整页滚动。
 - Centered：group 占 viewport 的 84%，居中停靠。
 - 2×3：两条轨道、每组三行／列，`fillGroup` 等分尺寸，尾组保留空位。

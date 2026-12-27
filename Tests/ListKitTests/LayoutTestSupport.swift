@@ -16,7 +16,7 @@ final class TestLayoutEnvironment: NSObject, NSCollectionLayoutEnvironment {
 
 extension ListSection {
     var declaredLayout: ListSectionLayout? {
-        guard case .builtIn(let value) = layoutSource else { return nil }
+        guard case .builtIn(let value) = layout else { return nil }
         return value
     }
     @MainActor func resolvedForTesting() -> NSCollectionLayoutSection {

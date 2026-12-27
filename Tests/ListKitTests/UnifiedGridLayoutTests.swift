@@ -248,7 +248,7 @@ final class UnifiedGridLayoutTests: XCTestCase {
                                 itemAnchor: .topTrailing)
                         }
                 } supplementaries: {
-                    SectionSupplementary(UICollectionReusableView.self, kind: "badge", elementID: 0) { _, _ in }
+                    SectionSupplementary(0, kind: "badge", view: UICollectionReusableView.self) { _, _ in }
                 }
             ], transaction: .disabled)
         f.render()

@@ -165,11 +165,11 @@ final class LayoutLabUITests: XCTestCase {
         app.buttons["参数 / 代码"].tap()
         app.buttons["lab-sizing"].tap()
         app.buttons["宽高比 1"].tap()
-        app.steppers["lab-track-spacing"].buttons["Increment"].tap()
-        app.steppers["lab-line-spacing"].buttons["Increment"].tap()
+        app.buttons["lab-track-spacing-Increment"].tap()
+        app.buttons["lab-line-spacing-Increment"].tap()
         app.switches["lab-group-spacing-override"].tap()
-        app.steppers["lab-group-spacing"].buttons["Increment"].tap()
-        app.steppers["lab-lines"].buttons["Increment"].tap()
+        app.buttons["lab-group-spacing-Increment"].tap()
+        app.buttons["lab-lines-Increment"].tap()
         app.segmentedControls["lab-parameter-tabs"].buttons["代码"].tap()
         let code = app.textViews["lab-code"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
@@ -245,6 +245,57 @@ final class LayoutLabUITests: XCTestCase {
         XCTAssertTrue(code.contains(".count(lines: 3, mainAxisSize: .fractionalViewport(1))"))
         XCTAssertTrue(code.contains(".orthogonalScrolling(.groupPaging)"))
         capture("paging-horizontal-code", app: app)
+    }
+
+    func testRowAndSupplementaryLifecycleWhileScrolling() throws {
+        continueAfterFailure = false
+        let app = launchLayoutLab()
+        defer { app.terminate() }
+        selectScene("Lifecycle", in: app)
+        let summary = app.staticTexts["lab-lifecycle"]
+        let grid = app.collectionViews["layout-lab-collection"]
+        try verifyLifecycleScroll(
+            app: app, list: grid, firstRow: grid.cells["layout-item-0"], name: "collection",
+            top: summary, bottom: summary, includesBadge: true)
+    }
+
+    func testHeaderFooterAndItemSupplementaryRespondToIndependentTaps() {
+        continueAfterFailure = false
+        let app = launchLayoutLab()
+        defer { app.terminate() }
+        selectScene("Measured badges", in: app)
+        let summary = app.staticTexts["lab-tap-summary"]
+        let feedback = app.staticTexts["lab-explanation"]
+        let header = app.buttons["lab-header"]
+        let footer = app.buttons["lab-footer"]
+
+        func check(_ headers: Int, _ footers: Int, _ badges: Int, line: UInt = #line) {
+            XCTAssertEqual(summary.label, "Header \(headers)   ·   Footer \(footers)   ·   Badge \(badges)", line: line)
+        }
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        check(0, 0, 0)
+        header.tap()
+        XCTAssertEqual(feedback.label, "点击 Header：section 0")
+        check(1, 0, 0)
+        footer.tap()
+        XCTAssertEqual(feedback.label, "点击 Footer：section 0")
+        check(1, 1, 0)
+        app.buttons["layout-badge-2"].tap()
+        XCTAssertEqual(feedback.label, "点击徽标：item 2")
+        check(1, 1, 1)
+        capture("collection-taps", app: app)
+
+        // 重新提交单条数据，验证视图更新后，单击仍只触发一次且使用当前 item。
+        app.buttons["Count"].tap()
+        XCTAssertEqual(header.label, "点按 Header · 1 项")
+        footer.tap()
+        check(1, 2, 1)
+        header.tap()
+        check(2, 2, 1)
+        app.buttons["layout-badge-0"].tap()
+        XCTAssertEqual(feedback.label, "点击徽标：item 0")
+        check(2, 2, 2)
+        capture("collection-taps-after-update", app: app)
     }
 
     func testMeasuredBadgesFollowItemsWhileScrollingInBothDirections() {

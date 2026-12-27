@@ -1,5 +1,7 @@
 # 布局 API 语义重构验证
 
+> Section 的附属视图追加入口已移除。多个声明请放在同一个 `supplementaries` 闭包中。详见[当前组合规则](Layout-API.md#section-的三种组合方式)。
+
 > 后续 adaptive 参数已参照 SwiftUI 改为 `minimum:`；下文的 `minimumForCount:` 为当时命名，尺寸分配行为不变。
 
 > 后续间距 API 已统一：删除 gridSpacing，groupLineSpacing 改为 lineSpacing，groupSpacing 改为可选覆盖（nil 跟随 lineSpacing）。下文为当时的实现与验证记录；当前契约见 [布局指南](Layout-API.md#滚动与间距)。

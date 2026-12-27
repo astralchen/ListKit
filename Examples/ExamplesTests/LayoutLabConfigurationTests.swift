@@ -5,6 +5,36 @@ import UIKit
 
 @MainActor
 struct LayoutLabConfigurationTests {
+    @Test func lifecycleScrollUsesUnpinnedBoundariesAndTracksTheFirstRowAndBadge() {
+        var config = LayoutLabConfiguration()
+        config.scene = .lifecycle
+        #expect(config.showsBadges && !config.pinsHeader)
+        #expect(config.recipe(section: 0).orthogonal == nil)
+        #expect(config.code.contains(".pinToVisibleBounds(false)"))
+        for callback in [".onAppear(", ".onDisappear("] {
+            #expect(config.code.components(separatedBy: callback).count - 1 == 4)
+        }
+
+        var counts = DemoLifecycleCounts()
+        counts.record(.appear, role: .header, item: 0)
+        counts.record(.appear, role: nil, item: 0)
+        counts.record(.appear, role: nil, item: 1)
+        counts.record(.disappear, role: nil, item: 1)
+        counts.record(.disappear, role: nil, item: 0)
+        counts.record(.appear, role: nil, item: 0)
+        counts.record(.appear, role: .custom(kind: LayoutLabElementKind.badge), item: 0)
+        counts.record(.appear, role: .custom(kind: LayoutLabElementKind.badge), item: 2)
+        counts.record(.disappear, role: .custom(kind: LayoutLabElementKind.badge), item: 2)
+        counts.record(.disappear, role: .header, item: 0)
+        counts.record(.appear, role: .footer, item: 0)
+        #expect(counts.header.text == "1/1")
+        #expect(counts.footer.text == "1/0")
+        #expect(counts.firstBadge.text == "1/0")
+        #expect(counts.firstRow.text == "2/1")
+        #expect(counts.text().contains("Row #1 2/1"))
+        #expect(counts.text(includeBadge: true).contains("Row #1 2/1"))
+    }
+
     @Test func measuredBadgesRecipeAndCodeMatch() {
         var config = LayoutLabConfiguration()
         config.scene = .badges
@@ -12,8 +42,15 @@ struct LayoutLabConfigurationTests {
         #expect(grid.itemMainAxisSize == .estimated(44))
         #expect(grid.grouping == .count(lines: 3))
         #expect(grid.scrollingBehavior == .continuous)
+        #expect(config.headerKind == UICollectionView.elementKindSectionHeader)
+        #expect(config.footerKind == UICollectionView.elementKindSectionFooter)
+        for kind in ["UICollectionView.elementKindSectionHeader", "UICollectionView.elementKindSectionFooter"] {
+            #expect(config.code.contains("BoundarySupplementaryLayout(kind: \(kind)"))
+            #expect(config.code.contains("SectionSupplementary(kind: \(kind)"))
+        }
+        #expect(config.code.components(separatedBy: ".onTapGesture").count - 1 == 3)
         #expect(config.code.contains("ItemSupplementaryLayout(kind: \"lab.badge\""))
-        #expect(config.code.contains("SectionSupplementary(LayoutLabBadge.self"))
+        #expect(config.code.contains("SectionSupplementary(kind: \"lab.badge\", view: LayoutLabBadge.self"))
     }
 
     @Test func parametersDriveLayoutAndCodeTogether() throws {

@@ -8,8 +8,8 @@ delegate、layout 与具体执行仍分别留在 adapter。
 
 ## Requirement 1: 正交 Row 刷新
 
-1. Row 必须通过 `ListRowRefreshRule` 分别声明 `trigger`、`scope` 和 `action`。
-2. `ListRefreshTrigger.automatic` 在未设置 `refreshID` 时每次 apply 触发；设置后仅在值变化时触发。
+1. Row 通过 `ListRefreshRule` 声明 `id`、`when`、`scope` 和 `action`。
+2. `ListRefreshTrigger.automatic` 在未设置 `refreshRule.id` 时每次 apply 触发；设置后仅在值变化时触发。
 3. `nil -> value`、`value -> nil` 和不同非 nil 值都属于变化；`nil -> nil` 和相同非 nil 值不属于变化。
 4. `.visible` reconfigure 必须直接配置可见 Cell；visible reload 必须只筛选可见 identity，并通过 diffable snapshot `reloadItems` 提交，避免调用 diffable data source 禁止的列表 mutation API。
 5. 同一 presentation identity 的冲突按 reload、invalidate reconfigure、plain reconfigure 的顺序取最强动作。
@@ -17,15 +17,15 @@ delegate、layout 与具体执行仍分别留在 adapter。
 
 ## Requirement 2: Supplementary 真实能力
 
-1. Supplementary 必须使用 `ListSupplementaryRefreshRule`，不得公开 Row scope。
-2. `.reconfigureVisible` 只配置已存在的 view，并按 layout policy 汇总一次显式布局需求。
-3. `.reloadSection` 使用 snapshot `reloadSections`，并明确连带重载所属 Section 的 Row。
+1. Supplementary 与 Row 共用 `ListRefreshRule`，默认 `.idChanges`、`.allMatching` 和 `.reconfigure(layout: .none)`。
+2. `.reconfigure` 直接配置可见 view，在 `.allMatching` 下还要在未显示实例展示前更新内容，并按 layout policy 汇总一次显式布局需求。
+3. `.reload` 使用 snapshot `reloadSections`，并明确连带重载所属 Section 的 Row。
 4. Section reload 必须覆盖该 Section 内重复的 Row 与 Supplementary 刷新动作。
 5. Collection outline Section reload 后必须恢复当前 expansion state，而不是描述树初始状态。
 
 ## Requirement 3: 统一调度与取消
 
-1. `apply`、Row refresh、Section reload 和 `reloadAll` 必须进入同一 FIFO scheduler。
+1. `apply`、Row refresh、Section reload 和 `refresh(.all)` 必须进入同一 FIFO scheduler。
 2. `.serial` 严格保持调用顺序；`.coalesceLatest` 只合并相邻且兼容的定向请求。
 3. 新 apply 只能 supersede 未完成的旧 coalescing apply，不得 supersede 定向刷新。
 4. 每个 async 调用必须拥有可取消 subscriber；completion 和 fire-and-forget subscriber 不因 Task cancellation 被移除。

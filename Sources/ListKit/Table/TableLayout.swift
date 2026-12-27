@@ -51,8 +51,8 @@ public struct TableLayout: Equatable, Sendable {
         return copy
     }
 
-    /// 按稳定行 ID 设置高度规则。每次 `apply` 或 `reloadAll` 执行时为每行求值，实际高度与估算高度共用该结果。
-    /// 闭包收到 `TableRow` 声明或从 `TableForEach` 继承的 ID，可用 `typed(_:)` 取出原始值。
+    /// 按稳定行 ID 设置高度规则。每次 `apply` 或 `refresh(.all)` 执行时为每行求值，实际高度与估算高度共用该结果。
+    /// 闭包收到 `TableRow` 声明或从 `ForEach` 继承的 ID，可用 `typed(_:)` 取出原始值。
     /// 两个 `rowHeight` 重载都替换先前的行高配置。
     public func rowHeight(_ resolve: @escaping @MainActor @Sendable (AnyListID) -> TableHeight) -> Self {
         var copy = self
@@ -89,4 +89,17 @@ public struct TableLayout: Equatable, Sendable {
         copy.footerHeight = height
         return copy
     }
+}
+
+/// 与 Collection 一样，一个分区最多提供一个布局。空块或未命中的条件恢复默认布局。
+@resultBuilder
+public enum TableSectionLayoutBuilder {
+    public static func buildExpression(_ value: TableLayout?) -> TableLayout? { value }
+    public static func buildExpression(_ value: ()) -> TableLayout? { nil }
+    public static func buildBlock() -> TableLayout? { nil }
+    public static func buildBlock(_ value: TableLayout?) -> TableLayout? { value }
+    public static func buildEither(first value: TableLayout?) -> TableLayout? { value }
+    public static func buildEither(second value: TableLayout?) -> TableLayout? { value }
+    public static func buildOptional(_ value: TableLayout??) -> TableLayout? { value ?? nil }
+    public static func buildLimitedAvailability(_ value: TableLayout?) -> TableLayout? { value }
 }

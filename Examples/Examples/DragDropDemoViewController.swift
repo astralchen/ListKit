@@ -26,7 +26,6 @@ final class DragDropDemoViewController: UIViewController {
         list.isEditing = true
         list.reorderingCadence = .immediate
         list.dragInteractionEnabled = true
-        adapter.collectionDelegate = self
         list.setCollectionViewLayout(adapter.makeCompositionalLayout(), animated: false)
         view.addSubview(list)
         view.addInteraction(UIDropInteraction(delegate: self))
@@ -56,6 +55,9 @@ final class DragDropDemoViewController: UIViewController {
                 for name in order {
                     row(name, title: name, reorderable: true)
                         .onDrag { NSItemProvider(object: name as NSString) }
+                        .moveTarget { source, proposed in
+                            source.section == proposed.section ? proposed : source
+                        }
                         .onMove { [weak self] source, destination in
                             guard let self else { return }
                             guard source.section == destination.section else {
@@ -98,6 +100,7 @@ final class DragDropDemoViewController: UIViewController {
             cell.accessories = reorderable ? [.reorder(displayed: .always)] : []
             cell.accessibilityIdentifier = id
         }
+        .refresh(id: title, scope: .visible)
     }
 }
 
@@ -113,16 +116,5 @@ extension DragDropDemoViewController: UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
         receivedImage = true
         render()
-    }
-}
-
-extension DragDropDemoViewController: UICollectionViewDelegate {
-    func collectionView(
-        _ collectionView: UICollectionView,
-        targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
-        atCurrentIndexPath currentIndexPath: IndexPath,
-        toProposedIndexPath proposedIndexPath: IndexPath
-    ) -> IndexPath {
-        return originalIndexPath.section == proposedIndexPath.section ? proposedIndexPath : currentIndexPath
     }
 }

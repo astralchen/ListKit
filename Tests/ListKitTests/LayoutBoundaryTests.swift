@@ -11,8 +11,8 @@ import XCTest
         } layout: {
             grid
         }
-        XCTAssertEqual(original.layoutSource, .builtIn(.gridConfiguration(grid!)))
-        XCTAssertEqual(original.layout { empty }.layoutSource, .builtIn(.defaultLayout))
+        XCTAssertEqual(original.layout, .builtIn(.gridConfiguration(grid!)))
+        XCTAssertEqual(original.layout { empty }.layout, .builtIn(.defaultLayout))
     }
 
     func testCustomKindsKeepRolesAfterModifiersAndTapBinding() throws {
@@ -32,12 +32,12 @@ import XCTest
 
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self, kind: "title", elementID: 1
+                1, kind: "title", view: UICollectionReusableView.self
             ) { _, _ in }.onTapGesture { _ in }
-                .refreshID(1)
+                .refresh(id: 1)
 
             SectionSupplementary(
-                UICollectionReusableView.self, kind: "summary", elementID: 2
+                2, kind: "summary", view: UICollectionReusableView.self
             ) { _, _ in }.onTapGesture { _ in }
                 .onAppear { _, _ in }
         }
@@ -73,8 +73,8 @@ import XCTest
 
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self,
-                kind: UICollectionView.elementKindSectionFooter, elementID: 0
+                0, kind: UICollectionView.elementKindSectionFooter,
+                view: UICollectionReusableView.self
             ) { _, _ in }
         }
         XCTAssertEqual(opposite.resolvedForTesting().boundarySupplementaryItems.first?.alignment, .top)
@@ -105,8 +105,8 @@ import XCTest
 
                 } supplementaries: {
                     SectionSupplementary(
-                        ReviewSizingBoundary.self,
-                        kind: "custom.title", elementID: 0
+                        0, kind: "custom.title",
+                        view: ReviewSizingBoundary.self
                     ) { view, _ in
                         received.insert("custom.title")
                         view.horizontal = horizontal
@@ -114,8 +114,8 @@ import XCTest
                     }
 
                     SectionSupplementary(
-                        ReviewSizingBoundary.self,
-                        kind: "custom.summary", elementID: 1
+                        1, kind: "custom.summary",
+                        view: ReviewSizingBoundary.self
                     ) { view, _ in
                         received.insert("custom.summary")
                         view.horizontal = horizontal
@@ -150,7 +150,7 @@ import XCTest
 
                 } supplementaries: {
                     SectionSupplementary(
-                        UICollectionReusableView.self, kind: "ratio", elementID: 0
+                        0, kind: "ratio", view: UICollectionReusableView.self
                     ) { _, _ in }
                 })
             let frame = try f.boundary("ratio")
@@ -180,11 +180,11 @@ import XCTest
 
             } supplementaries: {
                 SectionSupplementary(
-                    ReviewSizingBoundary.self, kind: "title", elementID: 0
+                    0, kind: "title", view: ReviewSizingBoundary.self
                 ) { view, _ in view.extent = 75 }
 
                 SectionSupplementary(
-                    ReviewSizingBoundary.self, kind: "summary", elementID: 1
+                    1, kind: "summary", view: ReviewSizingBoundary.self
                 ) { view, _ in view.extent = 65 }
             })
         XCTAssertEqual(try f.boundary("title").height, 75, accuracy: 1)
@@ -204,7 +204,7 @@ import XCTest
 
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self, kind: "", elementID: 0
+                0, kind: "", view: UICollectionReusableView.self
             ) { _, _ in }
         }
         XCTAssertTrue(ListDiagnostics.validate([invalid]).contains { $0.message.contains("kind") })
@@ -220,8 +220,8 @@ import XCTest
 
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self,
-                kind: UICollectionView.elementKindSectionHeader, elementID: 0
+                0, kind: UICollectionView.elementKindSectionHeader,
+                view: UICollectionReusableView.self
             ) { _, _ in }
         }
         XCTAssertTrue(ListDiagnostics.validate([invalidSize]).contains { $0.message.contains("size") })
@@ -252,7 +252,7 @@ import XCTest
                 }
             } supplementaries: {
                 SectionSupplementary(
-                    UICollectionReusableView.self, kind: "missing", elementID: 0
+                    0, kind: "missing", view: UICollectionReusableView.self
                 ) { _, _ in }
             }
             f.apply(section)
@@ -289,11 +289,11 @@ import XCTest
 
             } supplementaries: {
                 SectionSupplementary(
-                    UICollectionReusableView.self,
-                    kind: "custom-header", elementID: 0
+                    0, kind: "custom-header",
+                    view: UICollectionReusableView.self
                 ) { _, _ in
                     configured = true
-                }.refreshID(1)
+                }.refresh(id: 1)
             })
         let resolved = try XCTUnwrap(
             f.adapter.makeCompositionalSection(for: 0, environment: TestLayoutEnvironment()))
@@ -331,7 +331,7 @@ import XCTest
 
             } supplementaries: {
                 SectionSupplementary(
-                    UICollectionReusableView.self, kind: "title", elementID: 0
+                    0, kind: "title", view: UICollectionReusableView.self
                 ) { _, _ in }
             })
         XCTAssertNil(f.adapter.makeCompositionalSection(for: 0, environment: TestLayoutEnvironment()))
@@ -376,7 +376,7 @@ import XCTest
         let adapter = CollectionListAdapter<Int>(collectionView: cv)
         cv.collectionViewLayout = adapter.makeCompositionalLayout(
             configuration: .init(contentInsetsReference: .none))
-        let window = UIWindow(frame: cv.frame)
+        let window = makeTestWindow(frame: cv.frame)
         window.rootViewController = UIViewController()
         window.isHidden = false
         window.rootViewController!.view.addSubview(cv)
@@ -401,7 +401,7 @@ import XCTest
 
                 } supplementaries: {
                     SectionSupplementary(
-                        UICollectionReusableView.self, kind: "badge", elementID: 0
+                        0, kind: "badge", view: UICollectionReusableView.self
                     ) { _, _ in }
                 }
             ], transaction: .disabled)
@@ -437,7 +437,7 @@ import XCTest
         collection.collectionViewLayout = adapter.makeCompositionalLayout(
             configuration: .init(
                 scrollDirection: horizontal ? .horizontal : .vertical, contentInsetsReference: .none))
-        window = UIWindow(frame: collection.frame)
+        window = makeTestWindow(frame: collection.frame)
         window.rootViewController = UIViewController()
         window.isHidden = false
         window.rootViewController!.view.addSubview(collection)

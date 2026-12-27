@@ -1,22 +1,13 @@
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Table DSL
 
-/// Table row 在 `TableForEach(id:)` 内使用时的占位 ID 类型。
-public struct InheritedTableRowID: Hashable, Sendable {
-    private init() {}
-}
-
 /// 表格条目、页眉及页脚配置与事件处理器的上下文。
 @MainActor
-public struct TableListContext {
+public struct TableListContext: ListEventContext {
     /// 当前 row/header/footer 的稳定展示身份。
     public let identity: AnyListIdentity
-    /// 当前展示身份所属的类型擦除 Section ID。
-    public var sectionID: AnyListID { identity.sectionID }
-    /// 当前展示身份对应的类型擦除 Row 或 supplementary ID。
-    /// 页眉和页脚省略 elementID 时，该值包含 DefaultSupplementaryID；完整展示身份请使用 identity。
-    public var itemID: AnyListID { identity.rowID }
     /// 创建上下文时保存的位置，不会随列表更新自动改变。
     /// 页眉和页脚使用所在分区的第 0 行位置；延迟处理时应通过 `identity` 重新定位。
     public let indexPath: IndexPath
@@ -58,24 +49,6 @@ public struct TableListContext {
     @MainActor public func send<Event>(_ event: Event) where Event: ListEvent {
         eventDispatcher(event, self)
     }
-
-    /// 取回强类型 sectionID。
-    ///
-    /// - Parameter type: 要恢复的 section id 类型。
-    /// - Returns: 类型匹配时返回原始 section id，否则返回 `nil`。
-    public func section<ID>(as type: ID.Type = ID.self) -> ID? where ID: Hashable & Sendable {
-        sectionID.typed(type)
-    }
-
-    /// 取回强类型 Row 或 supplementary ID。
-    public func item<ID>(as type: ID.Type = ID.self) -> ID? where ID: Hashable & Sendable {
-        itemID.typed(type)
-    }
-
-    /// 取回强类型 Row ID；等价于 `item(as:)`。
-    public func row<ID>(as type: ID.Type = ID.self) -> ID? where ID: Hashable & Sendable {
-        item(as: type)
-    }
 }
 
 @MainActor
@@ -91,10 +64,8 @@ private final class TableListViewReference {
 public struct AnyTableRow {
     /// 由分区标识符、条目标识符、展示类型及可选变体组成的稳定身份。
     public let identity: AnyListIdentity
-    /// 调用方提供的内容版本；用于 apply 时判断 kept Row 是否需要刷新。
-    public let refreshID: AnyListID?
     /// identity 保持不变时使用的完整刷新规则。
-    public let refreshRule: ListRowRefreshRule
+    public let refreshRule: ListRefreshRule
     /// controlled selection 的目标状态；`nil` 表示由 UIKit/用户交互维护。
     public let isSelected: Bool?
     /// 是否禁止用户选择或取消选择当前条目，不覆盖受控选择状态。
@@ -125,14 +96,18 @@ public struct AnyTableRow {
     let endDisplayHandler: (@MainActor (UITableViewCell, TableListContext) -> Void)?
     let prefetchHandler: (@MainActor (TableListContext) -> Void)?
     let cancelPrefetchHandler: (@MainActor (TableListContext) -> Void)?
-    let contextMenuProvider: (@MainActor (TableListContext) -> UIContextMenuConfiguration?)?
-    let contextMenuHighlightPreviewProvider: (@MainActor (TableListContext) -> UITargetedPreview?)?
-    let contextMenuDismissalPreviewProvider: (@MainActor (TableListContext) -> UITargetedPreview?)?
-    let contextMenuCommitHandler: (@MainActor (TableListContext, any UIContextMenuInteractionCommitAnimating) -> Void)?
+    let contextMenuProvider: (@MainActor (TableListContext, CGPoint) -> UIContextMenuConfiguration?)?
+    let contextMenuHighlightPreviewProvider: (@MainActor (TableListContext, UIContextMenuConfiguration) -> UITargetedPreview?)?
+    let contextMenuDismissalPreviewProvider: (@MainActor (TableListContext, UIContextMenuConfiguration) -> UITargetedPreview?)?
+    let contextMenuCommitHandler: (@MainActor (TableListContext, UIContextMenuConfiguration, any UIContextMenuInteractionCommitAnimating) -> Void)?
+    let contextMenuWillDisplayHandler: (@MainActor (TableListContext, UIContextMenuConfiguration, (any UIContextMenuInteractionAnimating)?) -> Void)?
+    let contextMenuWillEndHandler: (@MainActor (TableListContext, UIContextMenuConfiguration, (any UIContextMenuInteractionAnimating)?) -> Void)?
     let editingStyle: UITableViewCell.EditingStyle?
     let commitEditingHandler: (@MainActor (UITableViewCell.EditingStyle, TableListContext) -> Void)?
     let editingChangeHandler: (@MainActor (Bool, TableListContext) -> Void)?
     let moveHandler: (@MainActor (IndexPath, IndexPath) -> Void)?
+    var dragProvider: (@MainActor () -> NSItemProvider)?
+    var dropTarget: ListRowDropTarget?
     let moveTargetProvider: (@MainActor (IndexPath, IndexPath) -> IndexPath)?
     let leadingSwipeActionsProvider: (@MainActor (TableListContext) -> UISwipeActionsConfiguration?)?
     let trailingSwipeActionsProvider: (@MainActor (TableListContext) -> UISwipeActionsConfiguration?)?
@@ -156,7 +131,7 @@ public protocol TableRowRepresentable {
     @MainActor func eraseToAnyTableRows<SectionID>(sectionID: SectionID) -> [AnyTableRow]
         where SectionID: Hashable & Sendable
 
-    /// 使用外层 `TableForEach` 传入的可选 identity 生成类型擦除后的 Table Row。
+    /// 使用外层 `ForEach` 传入的可选 identity 生成类型擦除后的 Table Row。
     @MainActor func eraseToAnyTableRows<SectionID>(
         sectionID: SectionID,
         inheritedID: AnyListID?
@@ -177,11 +152,6 @@ public extension TableRowRepresentable {
     }
 }
 
-private enum TableRowIDSource<ID> {
-    case explicit(ID)
-    case inherited
-}
-
 /// Model 不强制遵守 `Sendable`；强类型 model 事件只允许在 MainActor 回调中读取。
 /// 这个盒子必须保持私有，不能扩散到公开 Sendable 值或后台执行路径。
 private struct TableMainActorValueBox<Value>: @unchecked Sendable {
@@ -191,28 +161,29 @@ private struct TableMainActorValueBox<Value>: @unchecked Sendable {
 /// 声明一个 table view cell 节点。
 ///
 /// `TableRow` 的 identity 由 section id、row id、cell 类型和可选 variant 共同组成；
-/// `refreshID` 只表示内容版本，不参与插入删除判断。
+/// `refreshRule.id` 只表示内容版本，不参与插入删除判断。
 ///
 /// ```swift
 /// TableRow(model: message, cell: MessageCell.self) { cell, message, context in
 ///     cell.configure(message)
 ///     context.send(MessageEvent.open(message.id))
 /// }
-/// .refreshID(message.version)
+/// .refresh(id: message.version)
 /// .onSelect { message, _ in
 ///     open(message)
 /// }
 /// ```
-public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashable & Sendable, Cell: UITableViewCell {
+public struct TableRow<ID, Model, Cell>: TableRowRepresentable, ListRefreshConfigurable, ListDisplayLifecycle
+where ID: Hashable & Sendable, Cell: UITableViewCell {
     private typealias CellEventBinder = @MainActor (Cell, Model, TableListContext) -> Void
 
-    private let idSource: TableRowIDSource<ID>
+    private let idSource: RowIDSource<ID>
     private let model: Model
     private let cellType: Cell.Type
+    private var provider: ListCellProvider<UITableView, Cell, TableListContext>?
     private let configure: @MainActor (Cell, Model, TableListContext) -> Void
     private var rowVariant: AnyListID?
-    private var rowRefreshID: AnyListID?
-    private var rowRefreshRule = ListRowRefreshRule()
+    public private(set) var refreshRule = ListRefreshRule()
     private var rowContentTransition: ListContentTransition = .identity
     private var rowIsSelected: Bool?
     private var rowIsSelectionDisabled = false
@@ -231,14 +202,18 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
     private var rowEndDisplayHandler: (@MainActor (Cell, TableListContext) -> Void)?
     private var rowPrefetchHandler: (@MainActor (TableListContext) -> Void)?
     private var rowCancelPrefetchHandler: (@MainActor (TableListContext) -> Void)?
-    private var rowContextMenuProvider: (@MainActor (TableListContext) -> UIContextMenuConfiguration?)?
-    private var rowContextMenuHighlightPreviewProvider: (@MainActor (TableListContext) -> UITargetedPreview?)?
-    private var rowContextMenuDismissalPreviewProvider: (@MainActor (TableListContext) -> UITargetedPreview?)?
-    private var rowContextMenuCommitHandler: (@MainActor (TableListContext, any UIContextMenuInteractionCommitAnimating) -> Void)?
+    private var rowContextMenuProvider: (@MainActor (TableListContext, CGPoint) -> UIContextMenuConfiguration?)?
+    private var rowContextMenuHighlightPreviewProvider: (@MainActor (TableListContext, UIContextMenuConfiguration) -> UITargetedPreview?)?
+    private var rowContextMenuDismissalPreviewProvider: (@MainActor (TableListContext, UIContextMenuConfiguration) -> UITargetedPreview?)?
+    private var rowContextMenuCommitHandler: (@MainActor (TableListContext, UIContextMenuConfiguration, any UIContextMenuInteractionCommitAnimating) -> Void)?
+    private var rowContextMenuWillDisplayHandler: (@MainActor (TableListContext, UIContextMenuConfiguration, (any UIContextMenuInteractionAnimating)?) -> Void)?
+    private var rowContextMenuWillEndHandler: (@MainActor (TableListContext, UIContextMenuConfiguration, (any UIContextMenuInteractionAnimating)?) -> Void)?
     private var rowEditingStyle: UITableViewCell.EditingStyle?
     private var rowCommitEditingHandler: (@MainActor (UITableViewCell.EditingStyle, TableListContext) -> Void)?
     private var rowEditingChangeHandler: (@MainActor (Bool, TableListContext) -> Void)?
     private var rowMoveHandler: (@MainActor (IndexPath, IndexPath) -> Void)?
+    private var dragProvider: (@MainActor () -> NSItemProvider)?
+    private var dropTarget: ListRowDropTarget?
     private var rowMoveTargetProvider: (@MainActor (IndexPath, IndexPath) -> IndexPath)?
     private var rowLeadingSwipeActionsProvider: (@MainActor (TableListContext) -> UISwipeActionsConfiguration?)?
     private var rowTrailingSwipeActionsProvider: (@MainActor (TableListContext) -> UISwipeActionsConfiguration?)?
@@ -310,30 +285,11 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         return copy
     }
 
-    /// 设置 row 的内容刷新版本。
-    ///
-    /// - Parameter refreshID: 内容版本标识，不参与插入删除 identity。
-    public func refreshID<RefreshID>(_ refreshID: RefreshID) -> Self where RefreshID: Hashable & Sendable {
-        var copy = self
-        copy.rowRefreshID = AnyListID(refreshID)
-        return copy
-    }
-
     /// 设置 Row 的完整刷新规则。
-    public func refresh(_ rule: ListRowRefreshRule) -> Self {
+    public func refresh(_ rule: ListRefreshRule) -> Self {
         var copy = self
-        copy.rowRefreshRule = rule
+        copy.refreshRule = rule
         return copy
-    }
-
-    /// 分别设置刷新触发、目标范围和执行动作。默认通过差异快照重配全部匹配条目。
-    /// 仅需直接更新可见单元格时，可显式传入 `scope: .visible`。
-    public func refresh(
-        when trigger: ListRefreshTrigger,
-        scope: ListRefreshScope = .allMatching,
-        action: ListRowRefreshAction = .reconfigure(layout: .none)
-    ) -> Self {
-        refresh(ListRowRefreshRule(trigger: trigger, scope: scope, action: action))
     }
 
     /// 设置相同 identity 的可见内容刷新过渡，配合 `scope: .visible` 使用。
@@ -509,17 +465,6 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         return copy
     }
 
-    /// 监听 cell 即将展示，并传入当前 model。
-    ///
-    /// - Parameter handler: 展示回调。
-    /// - Note: 由 UIKit willDisplay 触发，可能随复用多次调用；测量视图不触发。
-    public func onAppear(_ handler: @escaping @MainActor (Model, Cell, TableListContext) -> Void) -> Self {
-        let boxedModel = TableMainActorValueBox(value: model)
-        return onAppear { cell, context in
-            handler(boxedModel.value, cell, context)
-        }
-    }
-
     /// 监听 cell 结束展示。
     ///
     /// - Parameter handler: 结束展示回调。
@@ -528,17 +473,6 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         var copy = self
         copy.rowEndDisplayHandler = handler
         return copy
-    }
-
-    /// 监听 cell 结束展示，并传入当前 model。
-    ///
-    /// - Parameter handler: 结束展示回调。
-    /// - Note: 由 UIKit didEndDisplaying 触发，可能随复用多次调用。
-    public func onDisappear(_ handler: @escaping @MainActor (Model, Cell, TableListContext) -> Void) -> Self {
-        let boxedModel = TableMainActorValueBox(value: model)
-        return onDisappear { cell, context in
-            handler(boxedModel.value, cell, context)
-        }
     }
 
     /// 监听 row 预取。
@@ -597,12 +531,13 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         return copy
     }
 
-    /// 设置 row 的 context menu。
+    /// 提供 iOS context menu 配置。
     ///
-    /// - Parameter provider: 菜单配置提供者。
+    /// - Parameter provider: 返回当前 Row 菜单配置的闭包。
+    /// - Returns: 绑定菜单后的 Row。
     public func contextMenu(_ provider: @escaping @MainActor (TableListContext) -> UIContextMenuConfiguration?) -> Self {
         var copy = self
-        copy.rowContextMenuProvider = provider
+        copy.rowContextMenuProvider = { context, _ in provider(context) }
         return copy
     }
 
@@ -612,8 +547,16 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         dismissal: (@MainActor (TableListContext) -> UITargetedPreview?)? = nil
     ) -> Self {
         var copy = self
-        copy.rowContextMenuHighlightPreviewProvider = highlighting
-        copy.rowContextMenuDismissalPreviewProvider = dismissal
+        if let highlighting {
+            copy.rowContextMenuHighlightPreviewProvider = { context, _ in highlighting(context) }
+        } else {
+            copy.rowContextMenuHighlightPreviewProvider = nil
+        }
+        if let dismissal {
+            copy.rowContextMenuDismissalPreviewProvider = { context, _ in dismissal(context) }
+        } else {
+            copy.rowContextMenuDismissalPreviewProvider = nil
+        }
         return copy
     }
 
@@ -622,7 +565,86 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         _ handler: @escaping @MainActor (TableListContext, any UIContextMenuInteractionCommitAnimating) -> Void
     ) -> Self {
         var copy = self
+        copy.rowContextMenuCommitHandler = { context, _, animator in handler(context, animator) }
+        return copy
+    }
+
+    /// 根据当前行和触发位置创建上下文菜单配置。
+    ///
+    /// - Parameter provider: 接收行上下文及 table view 坐标系中的触发位置；返回 `nil` 时继续查询原生代理。
+    /// - Returns: 绑定菜单配置提供者后的 Row；重复设置时以后一次为准。
+    public func contextMenu(
+        _ provider: @escaping @MainActor (TableListContext, CGPoint) -> UIContextMenuConfiguration?
+    ) -> Self {
+        var copy = self
+        copy.rowContextMenuProvider = provider
+        return copy
+    }
+
+    /// 根据当前菜单配置自定义高亮和收起预览。
+    ///
+    /// - Parameters:
+    ///   - highlighting: 高亮预览提供者；`nil` 表示交由原生代理或系统处理。
+    ///   - dismissal: 收起预览提供者；`nil` 表示交由原生代理或系统处理。
+    /// - Returns: 更新两个预览提供者后的 Row。
+    /// - Note: configuration 为 UIKit 本次交互使用的原始对象。行被删除后不再请求 Row 预览。
+    // 无类型的 nil 参数优先匹配既有重载，保持旧源码可编译。
+    @_disfavoredOverload
+    public func contextMenuPreview(
+        highlighting: (@MainActor (TableListContext, UIContextMenuConfiguration) -> UITargetedPreview?)?,
+        dismissal: (@MainActor (TableListContext, UIContextMenuConfiguration) -> UITargetedPreview?)? = nil
+    ) -> Self {
+        var copy = self
+        copy.rowContextMenuHighlightPreviewProvider = highlighting
+        copy.rowContextMenuDismissalPreviewProvider = dismissal
+        return copy
+    }
+
+    /// 仅设置接收菜单配置的收起预览，并清除高亮预览提供者。
+    ///
+    /// - Parameter dismissal: 接收当前行上下文和菜单配置的收起预览提供者。
+    /// - Returns: 更新预览提供者后的 Row。
+    public func contextMenuPreview(
+        dismissal: @escaping @MainActor (TableListContext, UIContextMenuConfiguration) -> UITargetedPreview?
+    ) -> Self {
+        contextMenuPreview(highlighting: nil, dismissal: dismissal)
+    }
+
+    /// 监听预览提交，并接收触发提交的菜单配置。
+    ///
+    /// - Parameter handler: 接收当前行、原始菜单配置及提交动画器；行已删除时不调用。
+    /// - Returns: 绑定提交回调后的 Row。
+    public func onContextMenuCommit(
+        _ handler: @escaping @MainActor (TableListContext, UIContextMenuConfiguration, any UIContextMenuInteractionCommitAnimating) -> Void
+    ) -> Self {
+        var copy = self
         copy.rowContextMenuCommitHandler = handler
+        return copy
+    }
+
+    /// 监听上下文菜单即将显示。
+    ///
+    /// - Parameter handler: 在原生代理之前调用；可通过动画器注册同步动画或完成工作。
+    /// - Returns: 绑定显示回调后的 Row。
+    /// - Note: 使用创建菜单时捕获的 Row；若行已删除，context 保留原始位置，该位置可能已失效。
+    public func onContextMenuWillDisplay(
+        _ handler: @escaping @MainActor (TableListContext, UIContextMenuConfiguration, (any UIContextMenuInteractionAnimating)?) -> Void
+    ) -> Self {
+        var copy = self
+        copy.rowContextMenuWillDisplayHandler = handler
+        return copy
+    }
+
+    /// 监听上下文菜单交互即将结束。
+    ///
+    /// - Parameter handler: 在原生代理之前调用；动画完成清理可注册到 `animator.addCompletion`。
+    /// - Returns: 绑定结束回调后的 Row。
+    /// - Note: 行已删除时仍回调原始 Row 以完成资源清理；此时 context 的原始位置可能已失效。
+    public func onContextMenuWillEnd(
+        _ handler: @escaping @MainActor (TableListContext, UIContextMenuConfiguration, (any UIContextMenuInteractionAnimating)?) -> Void
+    ) -> Self {
+        var copy = self
+        copy.rowContextMenuWillEndHandler = handler
         return copy
     }
 
@@ -661,9 +683,28 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         }
     }
 
-    /// 监听 row 移动。
-    ///
-    /// - Parameter handler: 移动回调，参数为当前 model、源位置和目标位置。
+    /// 开始拖动此行时，按需创建可在应用内外传输的数据。
+    public func onDrag(_ provider: @escaping @MainActor () -> NSItemProvider) -> Self {
+        var copy = self
+        copy.dragProvider = provider
+        return copy
+    }
+
+    /// 接收放在此行上的匹配内容。进入和离开目标时通知 isTargeted。
+    /// canDrop 在会话进入、悬停和提交时判断业务条件，只使用匹配类型的 provider 元数据。
+    /// 在 perform 中开始读取内容。
+    public func onDrop(
+        of supportedContentTypes: [UTType],
+        isTargeted: (@MainActor (Bool) -> Void)? = nil,
+        canDrop: @escaping @MainActor ([NSItemProvider]) -> Bool = { _ in true },
+        perform: @escaping @MainActor ([NSItemProvider]) -> Void
+    ) -> Self {
+        var copy = self
+        copy.dropTarget = ListRowDropTarget(types: supportedContentTypes, isTargeted: isTargeted, canDrop: canDrop, perform: perform)
+        return copy
+    }
+
+    /// 允许当前行参与原生排序，移动后回调源位置和目标位置。
     public func onMove(_ handler: @escaping @MainActor (IndexPath, IndexPath) -> Void) -> Self {
         var copy = self
         copy.rowMoveHandler = handler
@@ -722,7 +763,7 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
             rowID = AnyListID(id)
         case .inherited:
             guard let inheritedID else {
-                preconditionFailure("ListKit: TableRow(model:cell:) 需要放在 TableForEach(_:id:) 内使用；单个 TableRow 请使用 TableRow(model:id:cell:)、Identifiable model 或 TableRow(_, model:cell:)。")
+                preconditionFailure("ListKit: TableRow(model:cell:) 需要放在 ForEach(_:id:) 内使用；单个 TableRow 请使用 TableRow(model:id:cell:)、Identifiable model 或 TableRow(_, model:cell:)。")
             }
             rowID = inheritedID
         }
@@ -730,26 +771,13 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
         let identity = AnyListIdentity(
             sectionID: AnyListID(sectionID),
             rowID: rowID,
-            presentationID: ObjectIdentifier(cellType),
+            presentationID: provider?.presentationID ?? ObjectIdentifier(cellType),
             variant: rowVariant
         )
-        let displayHandler = rowDisplayHandler.map { handler -> @MainActor (UITableViewCell, TableListContext) -> Void in
-            { cell, context in
-                guard let typedCell = cell as? Cell else { return }
-                handler(typedCell, context)
-            }
-        }
-        let endDisplayHandler = rowEndDisplayHandler.map { handler -> @MainActor (UITableViewCell, TableListContext) -> Void in
-            { cell, context in
-                guard let typedCell = cell as? Cell else { return }
-                handler(typedCell, context)
-            }
-        }
 
         return AnyTableRow(
             identity: identity,
-            refreshID: rowRefreshID,
-            refreshRule: rowRefreshRule,
+            refreshRule: refreshRule,
             isSelected: rowIsSelected,
             isSelectionDisabled: rowIsSelectionDisabled,
             isFocusable: rowIsFocusable,
@@ -758,12 +786,15 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
             indentationLevel: rowIndentationLevel,
             shouldIndentWhileEditing: rowShouldIndentWhileEditing,
             contentTransition: rowContentTransition,
-            register: { tableView in
-                tableView.lk.register(cellType)
-            },
+            register: provider?.register ?? { @MainActor view in view.lk.register(cellType) },
             cellProvider: { tableView, indexPath, context in
-                let cell = tableView.lk.dequeue(cellType, for: indexPath)
-                configure(cell, model, context)
+                let cell: Cell
+                if let provider {
+                    cell = provider.make(tableView, indexPath, context)
+                } else {
+                    cell = tableView.lk.dequeue(cellType, for: indexPath)
+                    configure(cell, model, context)
+                }
                 if let rowIndentationLevel { cell.indentationLevel = rowIndentationLevel }
                 if let rowShouldIndentWhileEditing { cell.shouldIndentWhileEditing = rowShouldIndentWhileEditing }
                 rowCellEventBinders.forEach { $0(cell, model, context) }
@@ -787,18 +818,22 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
             highlightChangeHandler: rowHighlightChangeHandler,
             primaryActionHandler: rowPrimaryActionHandler,
             accessoryButtonHandler: rowAccessoryButtonHandler,
-            displayHandler: displayHandler,
-            endDisplayHandler: endDisplayHandler,
+            displayHandler: eraseViewHandler(rowDisplayHandler),
+            endDisplayHandler: eraseViewHandler(rowEndDisplayHandler),
             prefetchHandler: rowPrefetchHandler,
             cancelPrefetchHandler: rowCancelPrefetchHandler,
             contextMenuProvider: rowContextMenuProvider,
             contextMenuHighlightPreviewProvider: rowContextMenuHighlightPreviewProvider,
             contextMenuDismissalPreviewProvider: rowContextMenuDismissalPreviewProvider,
             contextMenuCommitHandler: rowContextMenuCommitHandler,
+            contextMenuWillDisplayHandler: rowContextMenuWillDisplayHandler,
+            contextMenuWillEndHandler: rowContextMenuWillEndHandler,
             editingStyle: rowEditingStyle,
             commitEditingHandler: rowCommitEditingHandler,
             editingChangeHandler: rowEditingChangeHandler,
             moveHandler: rowMoveHandler,
+            dragProvider: dragProvider,
+            dropTarget: dropTarget,
             moveTargetProvider: rowMoveTargetProvider,
             leadingSwipeActionsProvider: rowLeadingSwipeActionsProvider,
             trailingSwipeActionsProvider: rowTrailingSwipeActionsProvider
@@ -827,10 +862,44 @@ public struct TableRow<ID, Model, Cell>: TableRowRepresentable where ID: Hashabl
     }
 }
 
-public extension TableRow where ID == InheritedTableRowID {
-    /// 创建继承外层 `TableForEach` 身份的 row。
+/// 使用自定义出队逻辑的 TableRow，保留普通行的刷新、交互和事件修饰符。
+public typealias TableProviderRow<ID: Hashable & Sendable, Cell: UITableViewCell> = TableRow<ID, Void, Cell>
+
+public extension TableRow where Model == Void {
+    /// 以 Cell 类型作为展示身份。可见重配只调用 configureVisibleCell，默认不修改内容。
+    init(
+        _ id: ID,
+        cell cellType: Cell.Type,
+        register: (@MainActor (UITableView) -> Void)? = nil,
+        cellProvider: @escaping @MainActor (UITableView, IndexPath, TableListContext) -> Cell,
+        configureVisibleCell: @escaping @MainActor (Cell, TableListContext) -> Void = { _, _ in }
+    ) {
+        self.init(
+            id, presentationID: ObjectIdentifier(cellType),
+            register: register ?? { @MainActor view in view.lk.register(cellType) },
+            cellProvider: cellProvider, configureVisibleCell: configureVisibleCell
+        )
+    }
+
+    /// 提供自定义展示身份。切换单元格类型时应同时更换 presentationID。
+    init(
+        _ id: ID,
+        presentationID: ObjectIdentifier,
+        register: @escaping @MainActor (UITableView) -> Void,
+        cellProvider: @escaping @MainActor (UITableView, IndexPath, TableListContext) -> Cell,
+        configureVisibleCell: @escaping @MainActor (Cell, TableListContext) -> Void = { _, _ in }
+    ) {
+        self.init(id, model: (), cell: Cell.self) { cell, _, context in
+            configureVisibleCell(cell, context)
+        }
+        provider = ListCellProvider(presentationID: presentationID, register: register, make: cellProvider)
+    }
+}
+
+public extension TableRow where ID == InheritedRowID {
+    /// 创建继承外层 `ForEach` 身份的 row。
     ///
-    /// - Important: 该初始化器只能在 `TableForEach(_:id:)` 内使用。
+    /// - Important: 该初始化器只能在 `ForEach(_:id:)` 内使用。
     /// - Parameters:
     ///   - model: 配置 cell 使用的数据。
     ///   - cellType: cell 类型。
@@ -864,6 +933,32 @@ public extension TableRow where Model: Identifiable, ID == Model.ID, Model.ID: S
         self.model = model
         self.cellType = cellType
         self.configure = configure
+    }
+}
+
+public extension ListStateRow {
+    /// 在 Table 中创建空状态行。
+    @MainActor static func empty<Cell: UITableViewCell>(
+        _ cellType: Cell.Type,
+        configure: @escaping @MainActor (Cell, TableListContext) -> Void
+    ) -> TableRow<ListStateRowKind, Void, Cell> {
+        TableRow(.empty, model: (), cell: cellType) { cell, _, context in configure(cell, context) }
+    }
+
+    /// 在 Table 中创建加载状态行。
+    @MainActor static func loading<Cell: UITableViewCell>(
+        _ cellType: Cell.Type,
+        configure: @escaping @MainActor (Cell, TableListContext) -> Void
+    ) -> TableRow<ListStateRowKind, Void, Cell> {
+        TableRow(.loading, model: (), cell: cellType) { cell, _, context in configure(cell, context) }
+    }
+
+    /// 在 Table 中创建失败状态行。
+    @MainActor static func failure<Cell: UITableViewCell>(
+        _ cellType: Cell.Type,
+        configure: @escaping @MainActor (Cell, TableListContext) -> Void
+    ) -> TableRow<ListStateRowKind, Void, Cell> {
+        TableRow(.failure, model: (), cell: cellType) { cell, _, context in configure(cell, context) }
     }
 }
 
@@ -922,7 +1017,7 @@ private struct InheritedIDTableRowScope: TableRowRepresentable {
 ///   - id: 从元素读取稳定身份的 key path。
 ///   - content: 为每个元素构建 row 的闭包。
 /// - Returns: 可放入 `TableSection` 的 row 组合。
-@MainActor public func TableForEach<Data, ID>(
+@MainActor public func ForEach<Data, ID>(
     _ data: Data,
     id: KeyPath<Data.Element, ID>,
     @TableRowBuilder content: (Data.Element) -> [any TableRowRepresentable]
@@ -940,7 +1035,7 @@ private struct InheritedIDTableRowScope: TableRowRepresentable {
 ///   - id: 从元素生成稳定身份的闭包。
 ///   - content: 为每个元素构建 row 的闭包。
 /// - Returns: 可放入 `TableSection` 的 row 组合。
-@MainActor public func TableForEach<Data, ID>(
+@MainActor public func ForEach<Data, ID>(
     _ data: Data,
     id: (Data.Element) -> ID,
     @TableRowBuilder content: (Data.Element) -> [any TableRowRepresentable]
@@ -1000,176 +1095,118 @@ public enum TableRowBuilder {
     }
 }
 
-enum TableSectionSupplementaryKind: Hashable, Sendable {
+enum TableSectionSupplementaryKind: String, Hashable, Sendable {
     case header
     case footer
 }
 
 /// 类型擦除后的 table header/footer 描述。
-public struct AnyTableSectionSupplementary {
+public struct AnyTableSupplementary {
+    /// Table 使用固定的 header 和 footer 两种业务 kind。
+    public let kind: String
     /// header/footer 的稳定展示 identity。
-    public let identity: AnyListIdentity
-    /// 调用方提供的内容版本，用于判断可见 header/footer 是否需要重配。
-    public let refreshID: AnyListID?
+    public internal(set) var identity: AnyListIdentity
     /// identity 保持不变时使用的 supplementary 刷新规则。
-    public let refreshRule: ListSupplementaryRefreshRule
+    public internal(set) var refreshRule: ListRefreshRule
+    /// 可见内容原地重配时使用的过渡。
+    public internal(set) var contentTransition: ListContentTransition = .identity
     let register: @MainActor (UITableView) -> Void
     let viewProvider: @MainActor (UITableView, TableListContext) -> UITableViewHeaderFooterView
     let configureVisibleView: @MainActor (UITableViewHeaderFooterView, TableListContext) -> Void
-    let displayHandler: (@MainActor (UITableViewHeaderFooterView, TableListContext) -> Void)?
-    let endDisplayHandler: (@MainActor (UITableViewHeaderFooterView, TableListContext) -> Void)?
+    var tapHandler: (@MainActor (TableListContext) -> Void)? = nil
+    var displayHandler: (@MainActor (UITableViewHeaderFooterView, TableListContext) -> Void)?
+    var endDisplayHandler: (@MainActor (UITableViewHeaderFooterView, TableListContext) -> Void)?
 }
 
-/// 标记只能用于分区页眉的内容声明。
-public enum TableHeaderRole {}
-/// 标记只能用于分区页脚的内容声明。
-public enum TableFooterRole {}
-
-/// TableHeader 返回的分区页眉声明。
-public typealias TableSectionHeader<SectionID: Hashable & Sendable> = TableSectionSupplementary<SectionID, TableHeaderRole>
-/// TableFooter 返回的分区页脚声明。
-public typealias TableSectionFooter<SectionID: Hashable & Sendable> = TableSectionSupplementary<SectionID, TableFooterRole>
-
-/// 表格分区页眉或页脚的内容声明。Role 在编译期区分页眉和页脚。
-public struct TableSectionSupplementary<SectionID, Role> where SectionID: Hashable & Sendable {
-    private let makeSupplementaryProvider: @MainActor (SectionID) -> AnyTableSectionSupplementary
+/// 表格分区附属视图。使用 TableHeader 或 TableFooter 指定其角色。
+public struct TableSectionSupplementary<SectionID, View>: ListRefreshConfigurable, ListDisplayLifecycle
+where SectionID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    /// 与 TableHeader 或 TableFooter 对应的业务 kind。
+    public let kind: String
+    public private(set) var refreshRule = ListRefreshRule()
+    private let makeSupplementaryProvider: @MainActor (SectionID) -> AnyTableSupplementary
 
     init(
-        makeSupplementary: @escaping @MainActor (SectionID) -> AnyTableSectionSupplementary
+        kind: String,
+        makeSupplementary: @escaping @MainActor (SectionID) -> AnyTableSupplementary
     ) {
+        self.kind = kind
         self.makeSupplementaryProvider = makeSupplementary
     }
 
-    @MainActor func makeSupplementary(sectionID: SectionID) -> AnyTableSectionSupplementary {
-        makeSupplementaryProvider(sectionID)
+    @MainActor func makeSupplementary(sectionID: SectionID) -> AnyTableSupplementary {
+        var element = makeSupplementaryProvider(sectionID)
+        element.refreshRule = refreshRule
+        return element
     }
 
-    /// 设置 header/footer 的内容刷新版本。
-    ///
-    /// - Parameter refreshID: 内容版本标识。
-    public func refreshID<RefreshID>(_ refreshID: RefreshID) -> Self where RefreshID: Hashable & Sendable {
-        mapSupplementary { supplementary in
-            AnyTableSectionSupplementary(
-                identity: supplementary.identity,
-                refreshID: AnyListID(refreshID),
-                refreshRule: supplementary.refreshRule,
-                register: supplementary.register,
-                viewProvider: supplementary.viewProvider,
-                configureVisibleView: supplementary.configureVisibleView,
-                displayHandler: supplementary.displayHandler,
-                endDisplayHandler: supplementary.endDisplayHandler
-            )
-        }
+    /// 擦除视图类型以便组合不同视图的声明，保留页眉或页脚角色。
+    public func eraseViewType() -> TableSectionSupplementary<SectionID, UITableViewHeaderFooterView> {
+        TableSectionSupplementary<SectionID, UITableViewHeaderFooterView>(
+            kind: kind, makeSupplementary: makeSupplementaryProvider
+        ).refresh(refreshRule)
     }
 
     /// 设置 header/footer 的完整刷新规则。
-    public func refresh(_ rule: ListSupplementaryRefreshRule) -> Self {
-        mapSupplementary { supplementary in
-            AnyTableSectionSupplementary(
-                identity: supplementary.identity,
-                refreshID: supplementary.refreshID,
-                refreshRule: rule,
-                register: supplementary.register,
-                viewProvider: supplementary.viewProvider,
-                configureVisibleView: supplementary.configureVisibleView,
-                displayHandler: supplementary.displayHandler,
-                endDisplayHandler: supplementary.endDisplayHandler
-            )
-        }
+    public func refresh(_ rule: ListRefreshRule) -> Self {
+        var copy = self
+        copy.refreshRule = rule
+        return copy
     }
 
-    /// 分别设置 supplementary 刷新触发和执行动作。
-    public func refresh(
-        when trigger: ListRefreshTrigger,
-        action: ListSupplementaryRefreshAction = .reconfigureVisible(layout: .none)
-    ) -> Self {
-        refresh(ListSupplementaryRefreshRule(trigger: trigger, action: action))
+    /// 设置同一业务 ID 下的展示变体，保留附属视图的种类或角色。
+    public func variant<Variant: Hashable & Sendable>(_ variant: Variant) -> Self {
+        mapSupplementary { $0.identity.variant = AnyListID(variant) }
     }
 
-    /// 监听 header/footer 即将展示。
-    ///
-    /// - Parameter handler: 展示回调。
-    /// - Note: 由 UIKit willDisplay 触发，可能随复用多次调用；测量视图不触发。
-    public func onAppear(_ handler: @escaping @MainActor (UITableViewHeaderFooterView, TableListContext) -> Void) -> Self {
-        mapSupplementary { supplementary in
-            AnyTableSectionSupplementary(
-                identity: supplementary.identity,
-                refreshID: supplementary.refreshID,
-                refreshRule: supplementary.refreshRule,
-                register: supplementary.register,
-                viewProvider: supplementary.viewProvider,
-                configureVisibleView: supplementary.configureVisibleView,
-                displayHandler: handler,
-                endDisplayHandler: supplementary.endDisplayHandler
-            )
-        }
+    /// 设置可见内容重配时的过渡，配合范围 .visible 使用。
+    public func contentTransition(_ transition: ListContentTransition) -> Self {
+        mapSupplementary { $0.contentTransition = transition }
     }
 
-    /// 监听 header/footer 结束展示。
-    ///
-    /// - Parameter handler: 结束展示回调。
-    /// - Note: 由 UIKit didEndDisplaying 触发，可能随复用多次调用。
-    public func onDisappear(_ handler: @escaping @MainActor (UITableViewHeaderFooterView, TableListContext) -> Void) -> Self {
-        mapSupplementary { supplementary in
-            AnyTableSectionSupplementary(
-                identity: supplementary.identity,
-                refreshID: supplementary.refreshID,
-                refreshRule: supplementary.refreshRule,
-                register: supplementary.register,
-                viewProvider: supplementary.viewProvider,
-                configureVisibleView: supplementary.configureVisibleView,
-                displayHandler: supplementary.displayHandler,
-                endDisplayHandler: handler
-            )
-        }
+    /// 响应附属视图的单击，不改变 Row 的选中状态。
+    public func onTapGesture(_ handler: @escaping @MainActor (TableListContext) -> Void) -> Self {
+        mapSupplementary { $0.tapHandler = handler }
+    }
+
+    /// 在 UIKit 即将展示视图时调用。
+    public func onAppear(_ handler: @escaping @MainActor (View, TableListContext) -> Void) -> Self {
+        mapSupplementary { $0.displayHandler = eraseViewHandler(handler) }
+    }
+
+    /// 在 UIKit 结束展示视图时调用。
+    public func onDisappear(_ handler: @escaping @MainActor (View, TableListContext) -> Void) -> Self {
+        mapSupplementary { $0.endDisplayHandler = eraseViewHandler(handler) }
     }
 
     private func mapSupplementary(
-        _ transform: @escaping @MainActor (AnyTableSectionSupplementary) -> AnyTableSectionSupplementary
+        _ update: @escaping @MainActor (inout AnyTableSupplementary) -> Void
     ) -> Self {
         let provider = makeSupplementaryProvider
-        return Self { sectionID in
-            transform(provider(sectionID))
-        }
+        return Self(kind: kind) { sectionID in
+            var element = provider(sectionID)
+            update(&element)
+            return element
+        }.refresh(refreshRule)
     }
 }
 
-/// 创建使用默认身份的页眉。同一分区、同一视图类型的页眉在多次 apply 之间保持身份稳定。
-/// 内容变化可使用 `refreshID`；要显式替换同一类型的页眉，请使用带 `elementID:` 的重载。
-@MainActor public func TableHeader<SectionID, View>(
-    _ viewType: View.Type,
+@MainActor private func tableSupplementary<SectionID, ID, View>(
+    _ role: TableSectionSupplementaryKind, id: ID, view viewType: View.Type,
     configure: @escaping @MainActor (View, TableListContext) -> Void
-) -> TableSectionHeader<SectionID>
-    where SectionID: Hashable & Sendable, View: UITableViewHeaderFooterView
-{
-    TableHeader(viewType, elementID: DefaultSupplementaryID.inferred, configure: configure)
-}
-
-/// 创建 table section header。
-///
-/// - Parameters:
-///   - viewType: header view 类型。
-///   - elementID: 当前分区内 header 内容的稳定标识。改变标识会替换该元素；同一元素的内容更新可通过 refreshID 声明。
-///   - configure: header 配置闭包。
-/// - Returns: 可放入 `TableSection` header builder 的元素。
-@MainActor public func TableHeader<SectionID, ElementID, View>(
-    _ viewType: View.Type,
-    elementID: ElementID,
-    configure: @escaping @MainActor (View, TableListContext) -> Void
-) -> TableSectionHeader<SectionID>
-    where SectionID: Hashable & Sendable, ElementID: Hashable & Sendable, View: UITableViewHeaderFooterView
-{
-    TableSectionHeader { sectionID in
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    TableSectionSupplementary(kind: role.rawValue) { sectionID in
         let identity = AnyListIdentity(
             sectionID: AnyListID(sectionID),
-            rowID: AnyListID(elementID),
+            rowID: AnyListID(id),
             presentationID: ObjectIdentifier(viewType),
-            variant: AnyListID(TableSectionSupplementaryKind.header)
+            supplementaryKind: role.rawValue
         )
-        return AnyTableSectionSupplementary(
+        return AnyTableSupplementary(
+            kind: role.rawValue,
             identity: identity,
-            refreshID: nil,
-            refreshRule: .automatic,
+            refreshRule: ListRefreshRule(),
             register: { tableView in
                 tableView.lk.registerHeaderFooter(viewType)
             },
@@ -1188,71 +1225,122 @@ public struct TableSectionSupplementary<SectionID, Role> where SectionID: Hashab
     }
 }
 
-/// 创建使用默认身份的页脚。同一分区、同一视图类型的页脚在多次 apply 之间保持身份稳定。
-/// 内容变化可使用 `refreshID`；要显式替换同一类型的页脚，请使用带 `elementID:` 的重载。
-@MainActor public func TableFooter<SectionID, View>(
-    _ viewType: View.Type,
+/// 创建页眉。首个参数指定稳定业务 ID，省略时由分区、角色和视图类型确定身份。
+/// 改变 ID 会替换页眉。同一页眉的内容变化使用 `.refresh(id:)`。
+@MainActor public func TableHeader<SectionID, ID, View>(
+    _ id: ID = DefaultSupplementaryID.inferred,
+    view viewType: View.Type,
     configure: @escaping @MainActor (View, TableListContext) -> Void
-) -> TableSectionFooter<SectionID>
-    where SectionID: Hashable & Sendable, View: UITableViewHeaderFooterView
+) -> TableSectionSupplementary<SectionID, View>
+    where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView
 {
-    TableFooter(viewType, elementID: DefaultSupplementaryID.inferred, configure: configure)
+    tableSupplementary(.header, id: id, view: viewType, configure: configure)
 }
 
-/// 创建 table section footer。
-///
-/// - Parameters:
-///   - viewType: footer view 类型。
-///   - elementID: 当前分区内 footer 内容的稳定标识。改变标识会替换该元素；同一元素的内容更新可通过 refreshID 声明。
-///   - configure: footer 配置闭包。
-/// - Returns: 可放入 `TableSection` footer builder 的元素。
-@MainActor public func TableFooter<SectionID, ElementID, View>(
-    _ viewType: View.Type,
-    elementID: ElementID,
-    configure: @escaping @MainActor (View, TableListContext) -> Void
-) -> TableSectionFooter<SectionID>
-    where SectionID: Hashable & Sendable, ElementID: Hashable & Sendable, View: UITableViewHeaderFooterView
-{
-    TableSectionFooter { sectionID in
-        let identity = AnyListIdentity(
-            sectionID: AnyListID(sectionID),
-            rowID: AnyListID(elementID),
-            presentationID: ObjectIdentifier(viewType),
-            variant: AnyListID(TableSectionSupplementaryKind.footer)
-        )
-        return AnyTableSectionSupplementary(
-            identity: identity,
-            refreshID: nil,
-            refreshRule: .automatic,
-            register: { tableView in
-                tableView.lk.registerHeaderFooter(viewType)
-            },
-            viewProvider: { tableView, context in
-                let view = tableView.lk.dequeueHeaderFooter(viewType)
-                configure(view, context)
-                return view
-            },
-            configureVisibleView: { view, context in
-                guard let typedView = view as? View else { return }
-                configure(typedView, context)
-            },
-            displayHandler: nil,
-            endDisplayHandler: nil
-        )
+/// 指定稳定业务 ID，并将模型传给页眉配置闭包。
+@MainActor public func TableHeader<SectionID, ID, Model, View>(
+    _ id: ID, model: Model, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    TableHeader(id, view: viewType) { view, context in
+        configure(view, model, context)
     }
+}
+
+/// 通过键路径从模型读取页眉的稳定 ID。
+@MainActor public func TableHeader<SectionID, ID, Model, View>(
+    model: Model, id: KeyPath<Model, ID>, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    TableHeader(model[keyPath: id], model: model, view: viewType, configure: configure)
+}
+
+/// 通过闭包从模型提取页眉的稳定 ID。
+@MainActor public func TableHeader<SectionID, ID, Model, View>(
+    model: Model, id: (Model) -> ID, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    TableHeader(id(model), model: model, view: viewType, configure: configure)
+}
+
+/// 使用 Identifiable 模型的 id 作为页眉的稳定 ID。
+@MainActor public func TableHeader<SectionID, Model: Identifiable, View>(
+    model: Model, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, Model.ID: Sendable, View: UITableViewHeaderFooterView {
+    TableHeader(model.id, model: model, view: viewType, configure: configure)
+}
+
+/// 创建页脚。首个参数指定稳定业务 ID，省略时由分区、角色和视图类型确定身份。
+/// 改变 ID 会替换页脚。同一页脚的内容变化使用 `.refresh(id:)`。
+@MainActor public func TableFooter<SectionID, ID, View>(
+    _ id: ID = DefaultSupplementaryID.inferred,
+    view viewType: View.Type,
+    configure: @escaping @MainActor (View, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+    where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView
+{
+    tableSupplementary(.footer, id: id, view: viewType, configure: configure)
+}
+
+/// 指定稳定业务 ID，并将模型传给页脚配置闭包。
+@MainActor public func TableFooter<SectionID, ID, Model, View>(
+    _ id: ID, model: Model, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    TableFooter(id, view: viewType) { view, context in
+        configure(view, model, context)
+    }
+}
+
+/// 通过键路径从模型读取页脚的稳定 ID。
+@MainActor public func TableFooter<SectionID, ID, Model, View>(
+    model: Model, id: KeyPath<Model, ID>, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    TableFooter(model[keyPath: id], model: model, view: viewType, configure: configure)
+}
+
+/// 通过闭包从模型提取页脚的稳定 ID。
+@MainActor public func TableFooter<SectionID, ID, Model, View>(
+    model: Model, id: (Model) -> ID, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, ID: Hashable & Sendable, View: UITableViewHeaderFooterView {
+    TableFooter(id(model), model: model, view: viewType, configure: configure)
+}
+
+/// 使用 Identifiable 模型的 id 作为页脚的稳定 ID。
+@MainActor public func TableFooter<SectionID, Model: Identifiable, View>(
+    model: Model, view viewType: View.Type,
+    configure: @escaping @MainActor (View, Model, TableListContext) -> Void
+) -> TableSectionSupplementary<SectionID, View>
+where SectionID: Hashable & Sendable, Model.ID: Sendable, View: UITableViewHeaderFooterView {
+    TableFooter(model.id, model: model, view: viewType, configure: configure)
 }
 
 /// 将条件、数组和可用性分支组合成 Table Section header/footer 描述。
 @resultBuilder
-public enum TableSectionSupplementaryBuilder<Element> {
-    /// 将表达式转换为构建器的元素集合。
-    public static func buildExpression(_ expression: Element) -> [Element] {
-        [expression]
+public enum TableSectionSupplementaryBuilder<SectionID> where SectionID: Hashable & Sendable {
+    /// 在所有修饰器绑定完成后，统一构建器的结果类型。
+    public typealias Element = TableSectionSupplementary<SectionID, UITableViewHeaderFooterView>
+
+    public static func buildExpression<View>(_ expression: TableSectionSupplementary<SectionID, View>) -> [Element] {
+        [expression.eraseViewType()]
     }
 
-    /// 按原顺序接收表达式数组。
-    public static func buildExpression(_ expression: [Element]) -> [Element] {
-        expression
+    public static func buildExpression<View>(_ expression: TableSectionSupplementary<SectionID, View>?) -> [Element] {
+        expression.map { [$0.eraseViewType()] } ?? []
+    }
+
+    public static func buildExpression<View>(_ expression: [TableSectionSupplementary<SectionID, View>]) -> [Element] {
+        expression.map { $0.eraseViewType() }
     }
 
     /// 将不产生值的表达式转换为空集合。
@@ -1309,10 +1397,16 @@ public struct TableSection<SectionID> where SectionID: Hashable & Sendable {
 
     /// Section 当前包含的类型擦除 Row。
     public internal(set) var rows: [AnyTableRow]
-    /// 可选的自定义 header 描述。
-    public internal(set) var header: AnyTableSectionSupplementary?
-    /// 可选的自定义 footer 描述。
-    public internal(set) var footer: AnyTableSectionSupplementary?
+    /// 按声明顺序保存分区附属视图。每个角色最多声明一次。
+    public private(set) var supplementaries: [AnyTableSupplementary]
+    /// 自定义页眉。系统文字标题由 headerTitle 提供。
+    public var header: AnyTableSupplementary? {
+        supplementaries.first { $0.kind == TableSectionSupplementaryKind.header.rawValue }
+    }
+    /// 自定义页脚。系统文字标题由 footerTitle 提供。
+    public var footer: AnyTableSupplementary? {
+        supplementaries.first { $0.kind == TableSectionSupplementaryKind.footer.rawValue }
+    }
     /// section 选择模式，默认为根据 Row 选择意图自动解析。
     public var selectionMode: ListSelectionMode
     /// Section index bar 中显示的标题；`nil` 表示不贡献索引项。
@@ -1328,15 +1422,15 @@ public struct TableSection<SectionID> where SectionID: Hashable & Sendable {
     ///
     /// ```swift
     /// TableSection(.messages) {
-    ///     TableForEach(messages, id: \.id) { message in
+    ///     ForEach(messages, id: \.id) { message in
     ///         TableRow(model: message, cell: MessageCell.self) { cell, message, _ in
     ///             cell.configure(message)
     ///         }
     ///     }
     /// }
     /// .layout { TableLayout().rowHeight(.estimated(64)) }
-    /// .header {
-    ///     TableHeader(MessageHeaderView.self) { view, _ in
+    /// .supplementaries {
+    ///     TableHeader(view: MessageHeaderView.self) { view, _ in
     ///         view.title = "Messages"
     ///     }
     /// }
@@ -1345,21 +1439,18 @@ public struct TableSection<SectionID> where SectionID: Hashable & Sendable {
     /// - Parameters:
     ///   - id: section 的稳定身份。
     ///   - rows: 按声明顺序生成条目的构建闭包。
-    ///   - layout: 当前分区的完整布局；省略时不指定高度规则。
-    ///   - header: header builder，最多使用第一个 header。
-    ///   - footer: footer builder，最多使用第一个 footer。
+    ///   - layout: 当前分区的完整布局。空结果使用默认高度规则。
+    ///   - supplementaries: 可选的 TableHeader 和 TableFooter，顺序不限。
     @MainActor public init(
         _ id: SectionID,
         @TableRowBuilder rows: () -> [any TableRowRepresentable],
-        layout: () -> TableLayout = { TableLayout() },
-        @TableSectionSupplementaryBuilder<TableSectionHeader<SectionID>> header: () -> [TableSectionHeader<SectionID>] = { [] },
-        @TableSectionSupplementaryBuilder<TableSectionFooter<SectionID>> footer: () -> [TableSectionFooter<SectionID>] = { [] }
+        @TableSectionLayoutBuilder layout: () -> TableLayout? = { nil },
+        @TableSectionSupplementaryBuilder<SectionID> supplementaries: () -> [TableSectionSupplementaryBuilder<SectionID>.Element] = { [] }
     ) {
         self.id = id
         self.rows = rows().flatMap { $0.eraseToAnyTableRows(sectionID: id) }
-        self.layout = layout()
-        self.header = header().first?.makeSupplementary(sectionID: id)
-        self.footer = footer().first?.makeSupplementary(sectionID: id)
+        self.layout = layout() ?? TableLayout()
+        self.supplementaries = supplementaries().map { $0.makeSupplementary(sectionID: id) }
         self.selectionMode = .automatic
         self.indexTitle = nil
         self.headerTitle = nil
@@ -1367,28 +1458,19 @@ public struct TableSection<SectionID> where SectionID: Hashable & Sendable {
         self.allowsMultipleSelectionInteraction = false
     }
 
-    /// 替换当前分区的完整布局。
-    public func layout(_ makeLayout: () -> TableLayout) -> Self {
+    /// 替换分区布局。空结果恢复默认高度规则。
+    public func layout(@TableSectionLayoutBuilder _ content: () -> TableLayout?) -> Self {
         var copy = self
-        copy.layout = makeLayout()
+        copy.layout = content() ?? TableLayout()
         return copy
     }
 
-    /// 替换自定义页眉。空 builder 清除自定义页眉，此时可显示 headerTitle。
-    @MainActor public func header(
-        @TableSectionSupplementaryBuilder<TableSectionHeader<SectionID>> _ content: () -> [TableSectionHeader<SectionID>]
+    /// 替换全部自定义页眉和页脚。空结果清除自定义视图，保留系统标题。
+    @MainActor public func supplementaries(
+        @TableSectionSupplementaryBuilder<SectionID> _ content: () -> [TableSectionSupplementaryBuilder<SectionID>.Element]
     ) -> Self {
         var copy = self
-        copy.header = content().first?.makeSupplementary(sectionID: id)
-        return copy
-    }
-
-    /// 替换自定义页脚。空 builder 清除自定义页脚，此时可显示 footerTitle。
-    @MainActor public func footer(
-        @TableSectionSupplementaryBuilder<TableSectionFooter<SectionID>> _ content: () -> [TableSectionFooter<SectionID>]
-    ) -> Self {
-        var copy = self
-        copy.footer = content().first?.makeSupplementary(sectionID: id)
+        copy.supplementaries = content().map { $0.makeSupplementary(sectionID: id) }
         return copy
     }
 
@@ -1408,14 +1490,14 @@ public struct TableSection<SectionID> where SectionID: Hashable & Sendable {
         return copy
     }
 
-    /// 使用系统文本 header；自定义 header builder 优先。
+    /// 设置系统页眉标题。声明 TableHeader 时优先使用自定义视图。
     public func headerTitle(_ title: String?) -> Self {
         var copy = self
         copy.headerTitle = title
         return copy
     }
 
-    /// 使用系统文本 footer；自定义 footer builder 优先。
+    /// 设置系统页脚标题。声明 TableFooter 时优先使用自定义视图。
     public func footerTitle(_ title: String?) -> Self {
         var copy = self
         copy.footerTitle = title

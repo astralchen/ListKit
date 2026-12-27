@@ -2,10 +2,10 @@
 
 ## Public Contract
 
-- Row：`ListRefreshTrigger + ListRefreshScope + ListRowRefreshAction` 组成 `ListRowRefreshRule`。
-- Supplementary：`ListRefreshTrigger + ListSupplementaryRefreshAction` 组成 `ListSupplementaryRefreshRule`。
+- Row、Header、Footer 和 Supplementary 共用 `ListRefreshRule(id:when:scope:action:)`。链式 `refresh` 只修改指定字段，`refresh(rule)` 替换整条规则。
+- 主动刷新按业务 ID 使用 `.section(id)`、`.row(id)`、`.header(id)`、`.footer(id)` 或 `.supplementary(id, kind:)`。
 - `ListApplyOptions` 只包含 transaction、applicationMode 和 diagnostics。
-- 环境变化使用 `reloadAll()`；结构和内容描述变化使用 `apply`；局部主动刷新使用 Row/Section API。
+- 环境变化使用 `refresh(.all)`；结构和内容描述变化使用 `apply`；局部主动刷新使用 `refresh` 指定分区、Row 或附属视图。
 - `ListApplySummary` 和 `ListRefreshSummary` 统一引用 `ListRefreshMetrics` 与 `ListAnimationSummary`。
 
 ## Shared Planner
@@ -18,7 +18,7 @@ reload Section 按 Section identity 去重。所有输出按描述树顺序保�
 
 Scheduler entry 的逻辑状态为 queued、starting、committed、finished。定向请求保存 subscriber
 自己的目标集合和 action，执行前从最新 committed snapshot 解析目标；合并只合并执行批次，
-不合并调用方指标。`reloadAll` 是要求 `hasUncommittedUpdates == false` 的普通队首 entry。
+不合并调用方指标。`refresh(.all)` 是要求 `hasUncommittedUpdates == false` 的普通队首 entry。
 
 async API 使用统一 cancellation bridge。bridge 以锁保护 cancel-before-register 状态和 exactly-once
 continuation；scheduler 只允许移除 queued subscriber。adapter 或 scheduler 在 commit 前释放时，
@@ -32,8 +32,8 @@ continuation；scheduler 只允许移除 queued subscriber。adapter 或 schedul
 | allMatching Row reconfigure | snapshot reconfigureItems | snapshotAnimation |
 | visible Row reload | snapshot reloadItems，仅含可见 identity | contentAnimation |
 | allMatching Row reload | snapshot reloadItems | snapshotAnimation |
-| Supplementary reconfigureVisible | 直接配置当前 view | contentAnimation |
-| Supplementary reloadSection | snapshot reloadSections | snapshotAnimation |
+| Supplementary reconfigure | 直接配置可见 view，allMatching 还标记未显示实例 | contentAnimation |
+| Supplementary reload | snapshot reloadSections | snapshotAnimation |
 | 显式布局重测量 | Collection invalidate / Table batch update | layoutAnimation |
 | 最终滚动或锚点补偿 | scroll API | scrollAnimation |
 

@@ -80,17 +80,18 @@ final class LayoutLabParametersViewController: UIViewController, UITableViewData
         table.reloadData()
     }
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let cell = UITableViewCell()
+        var content = UIListContentConfiguration.subtitleCell()
         cell.selectionStyle = .none
-        cell.textLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        cell.detailTextLabel?.font = .preferredFont(forTextStyle: .caption1)
-        cell.detailTextLabel?.numberOfLines = 0
+        content.textProperties.font = .preferredFont(forTextStyle: .subheadline)
+        content.secondaryTextProperties.font = .preferredFont(forTextStyle: .caption1)
+        content.secondaryTextProperties.numberOfLines = 0
         switch rows[indexPath.section][indexPath.row] {
         case .explanation:
-            cell.textLabel?.text = configuration.axisDescription
-            cell.detailTextLabel?.text = configuration.explanation
+            content.text = configuration.axisDescription
+            content.secondaryText = configuration.explanation
         case .sizing:
-            cell.textLabel?.text = "itemMainAxisSize"
+            content.text = "itemMainAxisSize"
             let button = UIButton(type: .system)
             button.setTitle(configuration.sizing.rawValue, for: .normal)
             button.accessibilityIdentifier = "lab-sizing"
@@ -102,9 +103,9 @@ final class LayoutLabParametersViewController: UIViewController, UITableViewData
             })
             button.sizeToFit()
             cell.accessoryView = button
-            cell.detailTextLabel?.text = "自适应使用默认 estimated(44)；同组统一需 iOS 17。"
+            content.secondaryText = "自适应使用默认 estimated(44)；同组统一需 iOS 17。"
         case .alignment:
-            cell.textLabel?.text = "alignment"
+            content.text = "alignment"
             let selected: Int = configuration.alignment == .start ? 0 : configuration.alignment == .center ? 1 : 2
             let control = UISegmentedControl(items: ["起始", "居中", "末尾"])
             control.selectedSegmentIndex = selected
@@ -115,37 +116,39 @@ final class LayoutLabParametersViewController: UIViewController, UITableViewData
             }, for: .valueChanged)
             cell.accessoryView = control
         case .maximum:
-            cell.textLabel?.text = "弹性／自适应上限 112"
-            cell.detailTextLabel?.text = "单轨道与固定轨道不受影响；混合模式弹性轨道上限仍为 100。"
+            content.text = "弹性／自适应上限 112"
+            content.secondaryText = "单轨道与固定轨道不受影响；混合模式弹性轨道上限仍为 100。"
             cell.accessoryView = toggle(id: "lab-maximum", value: configuration.limitMaximum) { $0.limitMaximum = $1 }
         case .lines:
-            cell.textLabel?.text = "每组 \(configuration.lines) 行／列"
+            content.text = "每组 \(configuration.lines) 行／列"
             cell.accessoryView = stepper(id: "lab-lines", value: Double(configuration.lines), range: 1...4, step: 1) { $0.lines = Int($1) }
         case .trackSpacing:
-            cell.textLabel?.text = "trackSpacing · \(Int(configuration.trackSpacing))"
+            content.text = "trackSpacing · \(Int(configuration.trackSpacing))"
             cell.accessoryView = stepper(id: "lab-track-spacing", value: Double(configuration.trackSpacing)) { $0.trackSpacing = CGFloat($1) }
         case .lineSpacing:
-            cell.textLabel?.text = "lineSpacing · \(Int(configuration.lineSpacing))"
+            content.text = "lineSpacing · \(Int(configuration.lineSpacing))"
             cell.accessoryView = stepper(id: "lab-line-spacing", value: Double(configuration.lineSpacing)) { $0.lineSpacing = CGFloat($1) }
         case .groupOverride:
-            cell.textLabel?.text = "覆盖组间距"
-            cell.detailTextLabel?.text = configuration.groupSpacing == nil ? "跟随 lineSpacing" : "独立设置 groupSpacing"
+            content.text = "覆盖组间距"
+            content.secondaryText = configuration.groupSpacing == nil ? "跟随 lineSpacing" : "独立设置 groupSpacing"
             cell.accessoryView = toggle(id: "lab-group-spacing-override", value: configuration.groupSpacing != nil) {
                 $0.groupSpacing = $1 ? $0.lineSpacing : nil
             }
         case .groupSpacing:
-            cell.textLabel?.text = "groupSpacing · \(Int(configuration.groupSpacing ?? configuration.lineSpacing))"
+            content.text = "groupSpacing · \(Int(configuration.groupSpacing ?? configuration.lineSpacing))"
             cell.accessoryView = stepper(id: "lab-group-spacing", value: Double(configuration.groupSpacing ?? configuration.lineSpacing)) { $0.groupSpacing = CGFloat($1) }
         case .pin:
-            cell.textLabel?.text = configuration.horizontal ? "边界标题吸附到起始侧" : "边界标题吸顶"
-            cell.accessoryView = toggle(id: "lab-pin", value: configuration.pinHeaders) { $0.pinHeaders = $1 }
-            cell.accessoryView?.isUserInteractionEnabled = configuration.scene != .nativeList
-            cell.contentView.alpha = configuration.scene == .nativeList ? 0.4 : 1
+            content.text = configuration.horizontal ? "边界标题吸附到起始侧" : "边界标题吸顶"
+            let pin = toggle(id: "lab-pin", value: configuration.pinsHeader) { $0.pinHeaders = $1 }
+            pin.isEnabled = configuration.scene != .nativeList && configuration.scene != .lifecycle
+            cell.accessoryView = pin
+            cell.contentView.alpha = pin.isEnabled ? 1 : 0.4
         case .expanded:
-            cell.textLabel?.text = "增加内容"
-            cell.detailTextLabel?.text = "自适应／同组统一会重新测量；固定尺寸与宽高比保持不变。"
+            content.text = "增加内容"
+            content.secondaryText = "自适应／同组统一会重新测量；固定尺寸与宽高比保持不变。"
             cell.accessoryView = toggle(id: "lab-expanded", value: configuration.expanded) { $0.expanded = $1 }
         }
+        cell.contentConfiguration = content
         return cell
     }
     private func toggle(id: String, value: Bool, update: @escaping (inout LayoutLabConfiguration, Bool) -> Void) -> UISwitch {

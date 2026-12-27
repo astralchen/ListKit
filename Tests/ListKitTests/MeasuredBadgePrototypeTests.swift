@@ -44,14 +44,9 @@ final class MeasuredBadgePrototypeTests: XCTestCase {
                                     }
                                     let item = NSCollectionLayoutItem(
                                         layoutSize: size(main, .absolute(100)), supplementaryItems: [badge])
-                                    let unit =
-                                        vertical
-                                        ? NSCollectionLayoutGroup.horizontal(
-                                            layoutSize: size(.estimated(44), .absolute(210)), subitem: item,
-                                            count: 2)
-                                        : NSCollectionLayoutGroup.vertical(
-                                            layoutSize: size(.estimated(44), .absolute(210)), subitem: item,
-                                            count: 2)
+                                    let unit = ListGridLayoutBuilder.repeatingGroup(
+                                        horizontal: vertical, size: size(.estimated(44), .absolute(210)),
+                                        item: item, count: 2)
                                     unit.interItemSpacing = .fixed(10)
                                     return unit
                                 }
@@ -70,7 +65,7 @@ final class MeasuredBadgePrototypeTests: XCTestCase {
                         } supplementaries: {
                             for line in 0..<3 {
                                 SectionSupplementary(
-                                    UICollectionReusableView.self, kind: "badge-\(line)", elementID: line
+                                    line, kind: "badge-\(line)", view: UICollectionReusableView.self
                                 ) { _, _ in }
                             }
                         }

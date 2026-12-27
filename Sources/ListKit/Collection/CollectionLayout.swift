@@ -283,7 +283,7 @@ public struct ListUIKitListLayout: Hashable, Sendable {
         if let showsSeparators {
             configuration.showsSeparators = showsSeparators
         }
-        if #available(iOS 15.0, tvOS 15.0, *), let headerTopPadding {
+        if let headerTopPadding {
             configuration.headerTopPadding = headerTopPadding
         }
         return configuration

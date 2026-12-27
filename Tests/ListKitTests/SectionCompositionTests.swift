@@ -5,6 +5,64 @@ import XCTest
 /// Compile composition through the public API, then resolve it through the adapter.
 @MainActor
 final class SectionCompositionTests: XCTestCase {
+    func testTableSectionAcceptsEmptyOptionalAndConditionalLayouts() {
+        let layout = TableLayout().rowHeight(.estimated(48))
+        let present: TableLayout? = layout
+        let absent: TableLayout? = nil
+        let enabled = present != nil
+        let section = TableSection(7) {} layout: {
+            if enabled { present }
+        } supplementaries: {
+            TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }
+        }
+        XCTAssertEqual(section.layout, layout)
+        XCTAssertEqual(section.layout { if enabled { layout } else { TableLayout() } }.layout, layout)
+        for reset in [section.layout {}, section.layout { absent }, section.layout { if !enabled { layout } }] {
+            XCTAssertEqual(reset.layout, TableLayout())
+            XCTAssertEqual(reset.header?.identity, section.header?.identity)
+        }
+        let empty = TableSection(7, rows: {}, layout: {}, supplementaries: {})
+        XCTAssertEqual(empty.layout, TableSection(7) {}.layout)
+        XCTAssertTrue(empty.supplementaries.isEmpty)
+    }
+
+    func testTableAndCollectionResolveHeaderAndFooterByRoleInDeclarationOrder() {
+        let footer: TableSectionSupplementary<Int, UITableViewHeaderFooterView>? =
+            TableFooter(2, view: UITableViewHeaderFooterView.self) { _, _ in }
+        let headers: [TableSectionSupplementary<Int, UITableViewHeaderFooterView>] = [
+            TableHeader(1, view: UITableViewHeaderFooterView.self) { _, _ in }
+        ]
+        let table = TableSection(7) {} supplementaries: {
+            footer
+            headers
+        }
+        let collection = ListSection(7) {} supplementaries: {
+            SectionSupplementary(2, kind: UICollectionView.elementKindSectionFooter, view: UICollectionReusableView.self) { _, _ in }
+            SectionSupplementary(1, kind: "header", view: UICollectionReusableView.self) { _, _ in }
+        }
+        XCTAssertEqual(table.supplementaries.map(\.identity.rowID), [AnyListID(2), AnyListID(1)])
+        XCTAssertEqual(collection.supplementaries.map(\.identity.rowID), table.supplementaries.map(\.identity.rowID))
+        XCTAssertEqual(table.header?.identity.rowID, AnyListID(1))
+        XCTAssertEqual(table.footer?.identity.rowID, AnyListID(2))
+        XCTAssertEqual(collection.header?.identity.rowID, table.header?.identity.rowID)
+        XCTAssertEqual(collection.footer?.identity.rowID, table.footer?.identity.rowID)
+        XCTAssertTrue(ListDiagnostics.validate([table]).isEmpty)
+    }
+
+    func testRepeatedTableRoleIsDiagnosedBeforeReplacingCommittedSections() async {
+        let table = UITableView()
+        let adapter = TableListAdapter<Int>(tableView: table)
+        await adapter.apply(transaction: .disabled) { TableSection(1) {} }
+        let invalid = TableSection(2) {} supplementaries: {
+            TableHeader(1, view: UITableViewHeaderFooterView.self) { _, _ in }
+            TableHeader(2, view: UITableViewHeaderFooterView.self) { _, _ in }
+        }
+        XCTAssertEqual(ListDiagnostics.validate([invalid]).map(\.kind), [.duplicateSupplementaryKind])
+        let summary = await adapter.apply(transaction: .disabled) { invalid }
+        XCTAssertEqual(summary.diagnosticsIssues.map(\.kind), [.duplicateSupplementaryKind])
+        XCTAssertEqual(adapter.sectionIdentifier(at: 0), 1)
+    }
+
     func testEmptyInitializerBuildersMatchOmittedDefaults() {
         let explicit = ListSection(7) {} layout: {} supplementaries: {} decorations: {}
         let labeled = ListSection(7, rows: {}, layout: {}, supplementaries: {}, decorations: {})
@@ -14,7 +72,7 @@ final class SectionCompositionTests: XCTestCase {
             XCTAssertTrue(section.outlineRoots.isEmpty)
             XCTAssertTrue(section.supplementaries.isEmpty)
             XCTAssertTrue(section.decorations.isEmpty)
-            XCTAssertEqual(section.layoutSource, defaults.layoutSource)
+            XCTAssertEqual(section.layout, defaults.layout)
             XCTAssertTrue(ListDiagnostics.validate([section]).isEmpty)
         }
     }
@@ -23,7 +81,7 @@ final class SectionCompositionTests: XCTestCase {
         let original = ListSection(7) { rows() } layout: { grid }
             supplementaries: { header() } decorations: { card }
         let reset = original.layout {}
-        XCTAssertEqual(reset.layoutSource, ListSection(7) {}.layoutSource)
+        XCTAssertEqual(reset.layout, ListSection(7) {}.layout)
         XCTAssertEqual(reset.rows.map(\.identity), original.rows.map(\.identity))
         XCTAssertEqual(reset.supplementaries.map(\.identity), original.supplementaries.map(\.identity))
         XCTAssertEqual(reset.decorations, original.decorations)
@@ -34,11 +92,11 @@ final class SectionCompositionTests: XCTestCase {
         XCTAssertEqual(layout.decorationItems.first?.contentInsets, .zero)
     }
 
-    private func header(_ kind: String = "title", version: Int = 1) -> ListSectionSupplementary<Int> {
-        SectionSupplementary(UICollectionReusableView.self, kind: kind, elementID: kind) { view, _ in
+    private func header(_ kind: String = "title", version: Int = 1) -> ListSectionSupplementary<Int, UICollectionReusableView> {
+        SectionSupplementary(kind, kind: kind, view: UICollectionReusableView.self) { view, _ in
             view.accessibilityLabel = "version \(version)"
         }
-        .refreshID(version)
+        .refresh(id: version)
     }
 
     private var grid: ListSectionGridLayout {
@@ -64,7 +122,7 @@ final class SectionCompositionTests: XCTestCase {
     private func rows() -> RowGroup {
         ForEach([1, 2], id: \.self) { value in
             Row(model: value, cell: UICollectionViewCell.self) { _, _, _ in }
-                .refreshID(value)
+                .refresh(id: value)
         }
     }
 
@@ -84,10 +142,10 @@ final class SectionCompositionTests: XCTestCase {
             .decorations { card }
 
         XCTAssertEqual(inline.rows.map(\.identity), chained.rows.map(\.identity))
-        XCTAssertEqual(inline.rows.map(\.refreshID), chained.rows.map(\.refreshID))
-        XCTAssertEqual(inline.layoutSource, chained.layoutSource)
+        XCTAssertEqual(inline.rows.map(\.refreshRule.id), chained.rows.map(\.refreshRule.id))
+        XCTAssertEqual(inline.layout, chained.layout)
         XCTAssertEqual(inline.supplementaries.map(\.identity), chained.supplementaries.map(\.identity))
-        XCTAssertEqual(inline.supplementaries.map(\.refreshID), chained.supplementaries.map(\.refreshID))
+        XCTAssertEqual(inline.supplementaries.map(\.refreshRule.id), chained.supplementaries.map(\.refreshRule.id))
         XCTAssertEqual(inline.decorations, chained.decorations)
         for section in [inline, chained] {
             XCTAssertTrue(ListDiagnostics.validate([section]).isEmpty)
@@ -105,15 +163,15 @@ final class SectionCompositionTests: XCTestCase {
         let replaced = original
             .supplementaries { header(version: 2) }
             .supplementaries { header(version: 3) }
-        XCTAssertEqual(original.supplementaries.first?.refreshID, AnyListID(1))
+        XCTAssertEqual(original.supplementaries.first?.refreshRule.id, AnyListID(1))
         XCTAssertEqual(replaced.supplementaries.count, 1)
         XCTAssertEqual(replaced.supplementaries.first?.identity, original.supplementaries.first?.identity)
-        XCTAssertEqual(replaced.supplementaries.first?.refreshID, AnyListID(3))
-        XCTAssertEqual(replaced.layoutSource, original.layoutSource)
+        XCTAssertEqual(replaced.supplementaries.first?.refreshRule.id, AnyListID(3))
+        XCTAssertEqual(replaced.layout, original.layout)
         XCTAssertEqual(replaced.decorations, original.decorations)
         XCTAssertEqual(replaced.rows.map(\.identity), original.rows.map(\.identity))
 
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
         let controller = UIViewController()
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -141,7 +199,7 @@ final class SectionCompositionTests: XCTestCase {
         let cleared = original.supplementaries {}.decorations {}
         XCTAssertTrue(cleared.supplementaries.isEmpty)
         XCTAssertTrue(cleared.decorations.isEmpty)
-        XCTAssertEqual(cleared.layoutSource, original.layoutSource)
+        XCTAssertEqual(cleared.layout, original.layout)
         let messages = ListDiagnostics.validate([cleared]).map(\.message)
         XCTAssertTrue(messages.contains { $0.contains("missing content for kind title") })
         XCTAssertTrue(messages.contains { $0.contains("missing decoration content for kind card") })
@@ -152,11 +210,12 @@ final class SectionCompositionTests: XCTestCase {
         XCTAssertEqual(recovered.resolvedForTesting().decorationItems.count, 1)
     }
 
-    func testAddingBuildersPreserveOrderAndDoNotOverwriteDuplicates() {
-        let absentHeader: ListSectionSupplementary<Int>? = nil
+    func testBuildersPreserveOrderAndDiagnoseDuplicateKinds() {
+        let absentHeader: ListSectionSupplementary<Int, UICollectionReusableView>? = nil
         let absentDecoration: SectionDecoration? = nil
         let base = ListSection(7) {} supplementaries: { header() } decorations: { card }
-        let extended = base.addingSupplementaries {
+        let extended = base.supplementaries {
+            header()
             absentHeader
             [header("subtitle")]
             for kind in ["footnote", "footer"] { header(kind) }
@@ -170,12 +229,15 @@ final class SectionCompositionTests: XCTestCase {
         XCTAssertEqual(extended.decorations.map(\.kind), ["card", "overlay", "border"])
         XCTAssertTrue(ListDiagnostics.validate([extended]).isEmpty)
         XCTAssertEqual(extended.resolvedForTesting().decorationItems.count, 3)
-        XCTAssertEqual(extended.addingSupplementaries {}.supplementaries.map(\.identity), extended.supplementaries.map(\.identity))
+        XCTAssertTrue(extended.supplementaries {}.supplementaries.isEmpty)
         XCTAssertEqual(extended.addingDecorations {}.decorations, extended.decorations)
         XCTAssertEqual(base.supplementaries.count, 1)
         XCTAssertEqual(base.decorations.count, 1)
 
-        let duplicateHeader = extended.addingSupplementaries { header(version: 2) }
+        let duplicateHeader = extended.supplementaries {
+            header()
+            header(version: 2)
+        }
         XCTAssertTrue(ListDiagnostics.validate([duplicateHeader]).contains { $0.kind == .duplicateSupplementaryKind })
         let duplicateCard = extended.addingDecorations { card }
         XCTAssertTrue(ListDiagnostics.validate([duplicateCard]).contains { $0.message.contains("duplicate decoration logical kind") })

@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor final class CollectionInsetFeedbackTests: XCTestCase {
     func testShortContentCompensationSettlesDuringSelfSizingUpdates() async throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 405))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 405))
         let controller = UIViewController()
         window.rootViewController = controller
         window.makeKeyAndVisible()

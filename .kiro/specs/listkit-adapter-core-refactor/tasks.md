@@ -9,7 +9,7 @@
 
 - [x] Task 3: 新增 core planner 测试，覆盖 row summary、supplementary summary、refresh strategy matrix 和 diagnostics stop。
 - [x] Task 4: 新增 shared event router 测试，覆盖 typed dispatch 和未注册事件忽略。
-- [x] Task 5: 新增 Table header/footer refresh 测试，锁定 `refreshID` summary 和 visible refresh。
+- [x] Task 5: 新增 Table header/footer refresh 测试，锁定 `refreshRule.id` summary 和 visible refresh。
 
 ## Phase P2: Core Extraction
 
@@ -31,7 +31,7 @@
 
 ## Phase P5: Verification and Cleanup
 
-- [x] Task 15: 更新 README/Swift Doc，说明 shared core、Table header/footer refresh 和 `reloadAll()` 语义。
+- [x] Task 15: 更新 README/Swift Doc，说明 shared core、Table header/footer refresh 和 `refresh(.all)` 语义。
 - [x] Task 16: 运行重复 helper 搜索、`git diff --check`、UIKit/macOS SwiftPM 探针和 iOS build/test 验证。
 
 ## Verification

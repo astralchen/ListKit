@@ -90,8 +90,8 @@ class LiveRoomCollectionDesignScreenViewController: LiveRoomDesignScreenViewCont
             guard !Task.isCancelled else { return }
 
             self.viewModel.recordCollectionApply(result)
-            _ = await collectionAdapter.reconfigureRows(
-                forRowID: LiveRoomRowID.diagnostics,
+            _ = await collectionAdapter.refresh(
+                .row(LiveRoomRowID.diagnostics),
                 in: .diagnostics,
                 scope: .visible
             )
@@ -114,22 +114,22 @@ class LiveRoomCollectionDesignScreenViewController: LiveRoomDesignScreenViewCont
                 transaction = self.transactionScrollingToPendingMessage(transaction)
             case .sendGift(let giftID):
                 guard context.section(as: LiveRoomSection.self) == .gifts,
-                      context.item(as: String.self) == giftID else { return }
+                      context.row(as: String.self) == giftID else { return }
                 guard self.viewModel.sendGift(giftID) else { return }
                 transaction = self.transactionScrollingToPendingMessage(transaction)
             case .selectMicSeat(let seatID):
                 guard context.section(as: LiveRoomSection.self) == .micSeats,
-                      context.item(as: String.self) == seatID,
+                      context.row(as: String.self) == seatID,
                       self.viewModel.selectMicSeat(seatID) else { return }
             case .selectGift(let giftID):
                 guard context.section(as: LiveRoomSection.self) == .gifts,
-                      context.item(as: String.self) == giftID,
+                      context.row(as: String.self) == giftID,
                       self.viewModel.selectGift(giftID) else { return }
             case .studioModeChanged(let index):
                 self.viewModel.selectStudioMode(index)
             case .roomActivityFilterChanged(let filter):
                 guard context.section(as: LiveRoomSection.self) == .roomActivityTitle,
-                      context.item(as: LiveRoomRowID.self) == .roomActivityTitle else { return }
+                      context.row(as: LiveRoomRowID.self) == .roomActivityTitle else { return }
                 guard self.viewModel.activityFilter != filter else { return }
                 self.viewModel.setRoomActivityFilter(filter)
                 transaction = transaction
@@ -146,25 +146,25 @@ class LiveRoomCollectionDesignScreenViewController: LiveRoomDesignScreenViewCont
                     )
             case .activateCapability(let title):
                 guard context.section(as: LiveRoomSection.self) == .apiGuide,
-                      context.item(as: LiveRoomRowID.self) != nil else { return }
+                      context.row(as: LiveRoomRowID.self) != nil else { return }
                 self.viewModel.activateCapability(title)
                 transaction = self.transactionScrollingToPendingMessage(transaction)
             }
             self.render(transaction: transaction)
         }
         collectionAdapter
-            .onPrefetchItems { [weak self, weak collectionAdapter] contexts in
-                self?.viewModel.recordPrefetch(itemCount: contexts.count)
-                collectionAdapter?.reconfigureRows(
-                    forRowID: LiveRoomRowID.diagnostics,
+            .onPrefetch { [weak self, weak collectionAdapter] contexts in
+                self?.viewModel.recordPrefetch(rowCount: contexts.count)
+                collectionAdapter?.refresh(
+                    .row(LiveRoomRowID.diagnostics),
                     in: .diagnostics,
                     scope: .visible
                 )
             }
-            .onCancelPrefetchingItems { [weak self, weak collectionAdapter] contexts in
-                self?.viewModel.recordPrefetch(itemCount: contexts.count, cancelled: true)
-                collectionAdapter?.reconfigureRows(
-                    forRowID: LiveRoomRowID.diagnostics,
+            .onCancelPrefetch { [weak self, weak collectionAdapter] contexts in
+                self?.viewModel.recordPrefetch(rowCount: contexts.count, cancelled: true)
+                collectionAdapter?.refresh(
+                    .row(LiveRoomRowID.diagnostics),
                     in: .diagnostics,
                     scope: .visible
                 )

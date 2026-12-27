@@ -59,7 +59,7 @@
 ### Acceptance Criteria
 
 - WHEN DEBUG apply THE SYSTEM SHALL 输出 inserted/deleted/kept。
-- WHEN refreshID 变化 THE SYSTEM SHALL 输出 refreshIDChanged。
+- WHEN `refreshRule.id` 变化 THE SYSTEM SHALL 分别通过 `rowIDChangedCount` 和 `supplementaryIDChangedCount` 统计条目和附属视图的版本变化。
 - WHEN diffable reconfigure/reload THE SYSTEM SHALL 输出 snapshotRefresh。
 - WHEN 可见 cell 重配 THE SYSTEM SHALL 输出 visibleRefresh。
 - WHEN diagnostics 关闭日志 THE SYSTEM SHALL 不输出 summary。
@@ -91,10 +91,10 @@
 
 ### Acceptance Criteria
 
-- WHEN supplementary 数据变化 THE SYSTEM SHALL 支持 `.refreshID(...)` 和 `.refresh(...)`。
+- WHEN supplementary 数据变化 THE SYSTEM SHALL 支持 `.refresh(id: ...)` 和 `.refresh(...)`。
 - Collection Section 布局采用完整布局值；边界/item supplementary 通过实际 kind 关联内容，decorationItems 通过逻辑 kind 关联注册。事件使用 SectionSupplementary.onTapGesture；具体契约见 Documentation/Layout-API.md。
 - Collection Section 布局采用完整布局值；边界/item supplementary 通过实际 kind 关联内容，decorationItems 通过逻辑 kind 关联注册。事件使用 SectionSupplementary.onTapGesture；具体契约见 Documentation/Layout-API.md。
-- WHEN section 需要多个 custom kind THE SYSTEM SHALL 支持`supplementaries:` builder 中多个 `SectionSupplementary(kind, ...)`。
+- WHEN section 需要多个 custom kind THE SYSTEM SHALL 支持`supplementaries:` builder 中多个 `SectionSupplementary(kind: kind, view: View.self)`。
 
 ## Requirement 9: Delegate Forwarding
 
@@ -114,7 +114,7 @@
 
 - WHEN Row 使用 `.visible` THE SYSTEM SHALL 跳过 diffable item refresh，只操作可见 Cell。
 - WHEN Row 使用 `.allMatching` THE SYSTEM SHALL 通过 snapshot reconfigure/reload kept identity。
-- WHEN 环境整体变化 THE SYSTEM SHALL 使用 `reloadAll()` 刷新当前已提交描述树。
+- WHEN 环境整体变化 THE SYSTEM SHALL 使用 `refresh(.all)` 刷新当前已提交描述树。
 - WHEN 新描述树需要 reload-data 提交 THE SYSTEM SHALL 使用 `applicationMode: .reloadData`。
 
 ## Requirement 11: UITableView Adapter

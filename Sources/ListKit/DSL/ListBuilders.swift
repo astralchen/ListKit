@@ -198,70 +198,64 @@ public enum ListSectionBuilder<SectionID> where SectionID: Hashable & Sendable {
 /// 组合分区附属视图内容的结果构建器。
 @resultBuilder
 public enum ListSectionSupplementaryBuilder<SectionID> where SectionID: Hashable & Sendable {
-    /// 将表达式转换为构建器的元素集合。
-    public static func buildExpression(_ expression: ListSectionSupplementary<SectionID>)
-        -> [ListSectionSupplementary<SectionID>]
-    {
-        [expression]
+    /// 在所有修饰器绑定完成后，统一构建器的结果类型。
+    public typealias Element = ListSectionSupplementary<SectionID, UICollectionReusableView>
+
+    public static func buildExpression<View>(_ expression: ListSectionSupplementary<SectionID, View>) -> [Element] {
+        [expression.eraseViewType()]
     }
 
-    /// 将表达式转换为构建器的元素集合。可选值为 `nil` 时返回空集合。
-    public static func buildExpression(_ expression: ListSectionSupplementary<SectionID>?)
-        -> [ListSectionSupplementary<SectionID>]
-    {
-        expression.map { [$0] } ?? []
+    public static func buildExpression<View>(_ expression: ListSectionSupplementary<SectionID, View>?) -> [Element] {
+        expression.map { [$0.eraseViewType()] } ?? []
     }
 
-    /// 按原顺序接收表达式数组。
-    public static func buildExpression(_ expression: [ListSectionSupplementary<SectionID>])
-        -> [ListSectionSupplementary<SectionID>]
-    {
-        expression
+    public static func buildExpression<View>(_ expression: [ListSectionSupplementary<SectionID, View>]) -> [Element] {
+        expression.map { $0.eraseViewType() }
     }
 
     /// 将不产生值的表达式转换为空集合。
-    public static func buildExpression(_ expression: ()) -> [ListSectionSupplementary<SectionID>] {
+    public static func buildExpression(_ expression: ()) -> [Element] {
         []
     }
 
     /// 按声明顺序合并构建块中的元素集合。
-    public static func buildBlock(_ components: [ListSectionSupplementary<SectionID>]...)
-        -> [ListSectionSupplementary<SectionID>]
+    public static func buildBlock(_ components: [Element]...)
+        -> [Element]
     {
         components.flatMap { $0 }
     }
 
     /// 按迭代顺序合并循环各次生成的元素集合。
-    public static func buildArray(_ components: [[ListSectionSupplementary<SectionID>]])
-        -> [ListSectionSupplementary<SectionID>]
+    public static func buildArray(_ components: [[Element]])
+        -> [Element]
     {
         components.flatMap { $0 }
     }
 
     /// 返回条件表达式第一个分支的构建结果。
-    public static func buildEither(first component: [ListSectionSupplementary<SectionID>])
-        -> [ListSectionSupplementary<SectionID>]
+    public static func buildEither(first component: [Element])
+        -> [Element]
     {
         component
     }
 
     /// 返回条件表达式第二个分支的构建结果。
-    public static func buildEither(second component: [ListSectionSupplementary<SectionID>])
-        -> [ListSectionSupplementary<SectionID>]
+    public static func buildEither(second component: [Element])
+        -> [Element]
     {
         component
     }
 
     /// 返回可选分支的元素；分支不存在时返回空集合。
-    public static func buildOptional(_ component: [ListSectionSupplementary<SectionID>]?)
-        -> [ListSectionSupplementary<SectionID>]
+    public static func buildOptional(_ component: [Element]?)
+        -> [Element]
     {
         component ?? []
     }
 
     /// 传递通过系统可用性检查的分支结果。
-    public static func buildLimitedAvailability(_ component: [ListSectionSupplementary<SectionID>])
-        -> [ListSectionSupplementary<SectionID>]
+    public static func buildLimitedAvailability(_ component: [Element])
+        -> [Element]
     {
         component
     }

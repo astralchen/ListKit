@@ -52,23 +52,23 @@ final class ListKitPublicAPITests: XCTestCase {
                 }
         } supplementaries: {
             SectionSupplementary(
-                UICollectionReusableView.self,
-                kind: UICollectionView.elementKindSectionHeader, elementID: "header"
+                "header", kind: UICollectionView.elementKindSectionHeader,
+                view: UICollectionReusableView.self
             ) { _, _ in }
 
             SectionSupplementary(
-                UICollectionReusableView.self,
-                kind: UICollectionView.elementKindSectionFooter, elementID: "footer"
+                "footer", kind: UICollectionView.elementKindSectionFooter,
+                view: UICollectionReusableView.self
             ) { _, _ in }
         }
     }
 
     func testDefaultRowRulesUseSnapshotReconfiguration() {
-        let expected = ListRowRefreshRule(
-            trigger: .refreshIDChanges, scope: .allMatching, action: .reconfigure(layout: .none)
+        let expected = ListRefreshRule(
+            when: .idChanges, scope: .allMatching, action: .reconfigure(layout: .none)
         )
-        XCTAssertEqual(ListRowRefreshRule(), expected)
-        XCTAssertEqual(ListRowRefreshRule.automatic, ListRowRefreshRule(trigger: .automatic))
+        XCTAssertEqual(ListRefreshRule(), expected)
+        XCTAssertEqual(ListRefreshRule.automatic, ListRefreshRule(when: .automatic))
 
         let row = Row(0, model: 0, cell: UICollectionViewCell.self) { _, _, _ in }
         let provider = ProviderRow(1, cell: UICollectionViewCell.self) { _, _, _ in UICollectionViewCell() }
@@ -86,22 +86,123 @@ final class ListKitPublicAPITests: XCTestCase {
             provider.refresh(when: .everyApply)
         }
         let forcedTable = TableSection(0) { tableRow.refresh(when: .everyApply) }
-        let rule = ListRowRefreshRule(trigger: .everyApply, scope: .allMatching)
+        let rule = ListRefreshRule(when: .everyApply, scope: .allMatching)
         XCTAssertEqual(forced.rows.map(\.refreshRule), [rule, rule])
         XCTAssertEqual(forcedTable.rows.map(\.refreshRule), [rule])
     }
 
+    func testSupplementariesShareDefaultRuleAndScopeWithRows() {
+        let expected = ListRefreshRule(
+            when: .idChanges, scope: .allMatching, action: .reconfigure(layout: .none)
+        )
+
+        let collection = makeBoundarySpacingSection(height: .absolute(40), extendsBoundary: true)
+        XCTAssertEqual(collection.supplementaries.map(\.refreshRule), [expected, expected])
+        let table = TableSection(0) {
+        } supplementaries: {
+            TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }
+            TableFooter(view: UITableViewHeaderFooterView.self) { _, _ in }
+        }
+        XCTAssertEqual(table.header?.refreshRule, expected)
+        XCTAssertEqual(table.footer?.refreshRule, expected)
+
+        let rule = ListRefreshRule(when: .everyApply, scope: .visible, action: .reload)
+        let custom = TableSection(0) {
+            TableRow(1, model: 1, cell: UITableViewCell.self) { _, _, _ in }.refresh(rule)
+        } supplementaries: {
+            TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }.refresh(rule)
+            TableFooter(view: UITableViewHeaderFooterView.self) { _, _ in }
+                .refresh(when: .everyApply, scope: .visible, action: .reload)
+        }
+        XCTAssertEqual(custom.header?.refreshRule, rule)
+        XCTAssertEqual(custom.footer?.refreshRule, custom.rows.first?.refreshRule)
+    }
+
+    func testRuleIDAndPolicyComposeAcrossRowsAndSupplementaries() {
+        let rule = ListRefreshRule(id: 7, when: .automatic, scope: .visible, action: .reload)
+        let row = Row(1, model: 0, cell: UICollectionViewCell.self) { _, _, _ in }
+        let badge = Supplementary(kind: "badge", view: UICollectionReusableView.self) { _, _ in }
+            .refresh(id: 7, when: .automatic, scope: .visible, action: .reload)
+        let provider = ProviderSupplementary(kind: "summary", view: UICollectionReusableView.self) { _, _, _ in
+            UICollectionReusableView()
+        }.refresh(rule)
+        let collection = ListSection(0) {
+            row.refresh(id: 7, when: .automatic, scope: .visible, action: .reload)
+            ProviderRow(2, cell: UICollectionViewCell.self) { _, _, _ in UICollectionViewCell() }
+                .refresh(when: .automatic, scope: .visible, action: .reload).refresh(id: 7)
+        } supplementaries: {
+            SectionSupplementary(badge).onTapGesture { _ in }
+            SectionSupplementary(provider)
+            SectionSupplementary(kind: "title", view: UICollectionReusableView.self) { _, _ in }
+                .refresh(id: 7).refresh(when: .automatic, scope: .visible, action: .reload)
+        }
+        XCTAssertEqual(collection.rows.map(\.refreshRule), [rule, rule])
+        XCTAssertEqual(collection.supplementaries.map(\.refreshRule), [rule, rule, rule])
+
+        let table = TableSection(0) {
+            TableRow(1, model: 0, cell: UITableViewCell.self) { _, _, _ in }.refresh(rule)
+        } supplementaries: {
+            TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }
+                .refresh(id: 7, when: .automatic, scope: .visible, action: .reload).onAppear { _, _ in }
+            TableFooter(view: UITableViewHeaderFooterView.self) { _, _ in }
+                .refresh(id: 6, when: .automatic, scope: .visible, action: .reload).refresh(id: 7)
+        }
+        XCTAssertEqual(table.rows.first?.refreshRule, rule)
+        XCTAssertEqual(table.header?.refreshRule, rule)
+        XCTAssertEqual(table.footer?.refreshRule, rule)
+        XCTAssertEqual(rule.id, AnyListID(7))
+        XCTAssertNil(row.refreshRule.id)
+        XCTAssertEqual(row.refresh(id: 7).refreshRule, ListRefreshRule(id: 7))
+        XCTAssertNil(row.refresh(rule).refresh(.automatic).refreshRule.id)
+    }
+
+    func testRefreshModifiersOnlyChangeSpecifiedFields() {
+        let rule = ListRefreshRule(id: 7, when: .never, scope: .visible, action: .reload)
+        let row = Row(1, model: 0, cell: UICollectionViewCell.self) { _, _, _ in }
+            .refresh(id: 7)
+            .refresh(action: .reload)
+            .refresh(scope: .visible)
+            .refresh(when: .never)
+        XCTAssertEqual(row.refreshRule, rule)
+        XCTAssertEqual(row.refreshRule.when, .never)
+        XCTAssertEqual(row.refresh(ListRefreshRule()).refreshRule, ListRefreshRule())
+
+        let table = TableSection(0) {
+        } supplementaries: {
+            TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }
+                .refresh(scope: .visible, action: .reload)
+                .refresh(id: 7, when: .never)
+            TableFooter(view: UITableViewHeaderFooterView.self) { _, _ in }
+                .refresh(when: .never, action: .reload)
+                .refresh(id: 7)
+                .refresh(scope: .visible)
+        }
+        XCTAssertEqual(table.header?.refreshRule, rule)
+        XCTAssertEqual(table.footer?.refreshRule, rule)
+    }
+
+    func testRuleIDCanBeClearedOrReusedWithoutChangingItsType() {
+        let version: Int? = 7
+        let missing: Int? = nil
+        let row = TableRow(1, model: 0, cell: UITableViewCell.self) { _, _, _ in }
+            .refresh(id: version, when: .automatic, scope: .visible, action: .reload)
+        let rule = ListRefreshRule(id: 7, when: .automatic, scope: .visible, action: .reload)
+        let cleared = ListRefreshRule(when: .automatic, scope: .visible, action: .reload)
+        XCTAssertEqual(row.refreshRule, rule)
+        XCTAssertEqual(row.refresh(id: rule.id).refreshRule, rule)
+        XCTAssertEqual(ListRefreshRule(id: rule.id), ListRefreshRule(id: version))
+        XCTAssertEqual(row.refresh(id: nil).refreshRule, cleared)
+        XCTAssertEqual(row.refresh(id: missing).refreshRule, cleared)
+        XCTAssertEqual(ListRefreshRule(id: nil), ListRefreshRule())
+        XCTAssertNotEqual(row.refresh(id: "7").refreshRule, rule)
+    }
+
     func testRefreshRulesGroupsAndDescriptionStorageArePublic() {
-        let rowRule = ListRowRefreshRule(
-            trigger: .refreshIDChanges,
+        let rowRule = ListRefreshRule(
+            when: .idChanges,
             scope: .allMatching,
             action: .reconfigure(layout: .invalidate)
         )
-        let supplementaryRule = ListSupplementaryRefreshRule(
-            trigger: .everyApply,
-            action: .reloadSection
-        )
-
         let rowGroup = RowGroup {
             Row(1, model: "Collection", cell: UICollectionViewCell.self) { _, _, _ in }
                 .refresh(rowRule)
@@ -120,11 +221,10 @@ final class ListKitPublicAPITests: XCTestCase {
         XCTAssertEqual(tableSection.rows.count, 1)
         XCTAssertNil(tableSection.header)
         XCTAssertNil(tableSection.footer)
-        XCTAssertEqual(supplementaryRule.action, .reloadSection)
     }
 
     func testProviderSupplementaryCanDeclareItemGeometry() {
-        let provider = ProviderSupplementary("custom", elementID: 1, view: UICollectionReusableView.self) {
+        let provider = ProviderSupplementary(1, kind: "custom", view: UICollectionReusableView.self) {
             _, _, _ in
             UICollectionReusableView()
         }
@@ -139,6 +239,14 @@ final class ListKitPublicAPITests: XCTestCase {
             SectionSupplementary(provider)
         }
         XCTAssertEqual(section.supplementaries.first?.kind, "custom")
+        XCTAssertEqual(section.supplementaries.first?.refreshRule, ListRefreshRule())
+    }
+
+    func testApplySummaryExposesSeparateRuleIDChangeCounts() {
+        let summary = ListApplySummary(rowIDChangedCount: 2, supplementaryIDChangedCount: 1)
+        XCTAssertEqual(summary.rowIDChangedCount, 2)
+        XCTAssertEqual(summary.supplementaryIDChangedCount, 1)
+        XCTAssertEqual(summary.refreshMetrics, .zero)
     }
 
     func testPublicSummaryMetricsExposeOrthogonalActions() {

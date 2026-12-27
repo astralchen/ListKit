@@ -315,7 +315,7 @@ item supplementary 的 itemAnchor 相对于所属 item，不是 Section 边界�
 
 Grid 启用 item supplementary 时，要求实际解析出的轨道尺寸相等且轨道间距一致；异构组合会被 adapter 拒绝。原生 UIKit List 不提供 itemSupplementaries 修饰方法，此类组合在编译期被拒绝。CustomLayout 需要自行将 `context.itemSupplementaries` 安装到 item 上。
 
-supplementary 内容和几何直接通过同一个非空 `kind: String` 关联。普通布局原样使用这个 kind；estimated/uniform 多 line Grid 为各基本单元生成内部实际 elementKind，以避免 UIKit 的重复 kind 冲突。UIKit 对每个实际 kind 独立编号，因此实际 supplementary indexPath 与所属 item indexPath 可能不同。业务声明、刷新及事件继续使用业务 kind/所属 item 位置。每个 Section 内一个 kind 只能声明一份内容，并且只能附着到一条 boundary 或 item 规则；不同 Section 可以复用 kind。默认身份由分区、业务 kind 和视图类型（或 provider 的 `presentationID`）确定。需要替换同一 kind 的业务内容时显式传 `elementID:`；`refreshID` 表示同一内容的版本。
+supplementary 内容和几何直接通过同一个非空 `kind: String` 关联。普通布局原样使用这个 kind；estimated/uniform 多 line Grid 为各基本单元生成内部实际 elementKind，以避免 UIKit 的重复 kind 冲突。UIKit 对每个实际 kind 独立编号，因此实际 supplementary indexPath 与所属 item indexPath 可能不同。业务声明、刷新及事件继续使用业务 kind/所属 item 位置。每个 Section 内一个 kind 只能声明一份内容，并且只能附着到一条 boundary 或 item 规则；不同 Section 可以复用 kind。默认身份由分区、业务 kind 和视图类型（或 provider 的 `presentationID`）确定。需要区分同一 kind 下的不同对象时，把 ID 放在首个位置，例如 `SectionSupplementary(account.id, kind: "title", view: TitleView.self)`。带模型的声明也支持 `Identifiable`、键路径或闭包提取 ID。同一内容的版本用 `.refresh(id:)` 设置。
 
 自适应多 line 的 badge 示例：
 
@@ -330,9 +330,9 @@ GridLayout(tracks: 2)
     }
 ```
 
-对于 item 徽章，身份标识该分区的内容声明，同一 kind 的各行徽章共享这份声明的身份。省略 `elementID` 时，`context.itemID` 是 `DefaultSupplementaryID`。若需在重排后找到原条目，可在回调中保存 `adapter.itemIdentity(at: context.indexPath)` 的结果，之后通过 `adapter.indexPath(for:)` 重新定位。自定义 provider 若要根据内容版本重新执行创建闭包，需选用 `.reloadSection` 刷新动作。
+对于 item 徽章，身份标识该分区的内容声明，同一 kind 的各行徽章共享这份声明的身份。省略 `id` 时，`context.itemID` 是 `DefaultSupplementaryID`。若需在重排后找到原条目，可在回调中保存 `adapter.rowIdentity(at: context.indexPath)` 的结果，之后通过 `adapter.indexPath(for:)` 重新定位。自定义 provider 若要根据内容版本重新执行创建闭包，需选用 `.reload` 刷新动作，该动作会重载所属分区。
 
-用 `SectionSupplementary(BadgeView.self, kind: "badge")` 声明一次内容即可。configure、onTapGesture、onAppear 和 onDisappear 中的 `context.indexPath` 是所属 item 的位置。`reconfigureVisibleSupplementaries(ofKind:forRowID:in:)` 按业务 row identity 查询，在重排后仍指向该 row。
+用 `SectionSupplementary(kind: "badge", view: BadgeView.self)` 声明一次内容即可。configure、onTapGesture、onAppear 和 onDisappear 中的 `context.indexPath` 是所属 item 的位置。`adapter.refresh(.supplementary(kind: "badge", forRowID: id), scope: .visible)` 按业务 row identity 查询，在重排后仍指向该 row。
 
 查询徽章时，超出当前分区条目范围的位置返回 `nil`，包括空分区的第 0 项。分区边界元素只接受 `item: 0`，即使分区中有多条数据，非零位置也返回 `nil`。空分区仍可在第 0 项的位置查询已启用的页眉。自定义布局手工挂载的可见徽章也支持按 row ID 刷新；其地址由 UIKit 当前显示的徽章确认。
 
@@ -348,23 +348,25 @@ if let address = adapter.supplementaryElement(ofKind: "badge", at: itemIndexPath
 自定义 provider 使用接收实际 elementKind 的重载。provider 的 `indexPath` 用于 UIKit dequeue，`context.indexPath` 用于业务，两者职责不同：
 
 ```swift
-ProviderSupplementary("badge", view: BadgeView.self) {
+ProviderSupplementary(kind: "badge", view: BadgeView.self) {
     collectionView, elementKind, indexPath, context in
     let view = collectionView.lk.dequeue(BadgeView.self, ofKind: elementKind, for: indexPath)
     view.configure(item: context.indexPath.item)
     return view
+} configureVisibleView: { view, context in
+    (view as? BadgeView)?.configure(item: context.indexPath.item)
 }
 ```
 
 自定义 register 闭包同样可接收 `(collectionView, elementKind)`。旧三参数 viewProvider 在原有不需要映射的布局中保持可用；自适应多 line 布局会在构建前要求迁移该 provider。原始 UIKit delegate 转发和 visibleItemsInvalidationHandler 仍携带 UIKit 的实际标识；ListKit 的业务事件与刷新入口负责转换。
 
-使用 adapter 创建的布局且分区直接声明 `GridLayout` 或 `UIKitListLayout` 时，附属视图内容按几何规则中的 `kind` 匹配。改变未启用内容的 `elementID`，或仅调整内容声明顺序，不会因此触发布局失效。已启用元素的身份变化，以及边界或徽章几何规则的变化，仍会更新布局。
+使用 adapter 创建的布局且分区直接声明 `GridLayout` 或 `UIKitListLayout` 时，附属视图内容按几何规则中的 `kind` 匹配。改变未启用内容的 `id`，或仅调整内容声明顺序，不会因此触发布局失效。已启用元素的身份变化，以及边界或徽章几何规则的变化，仍会更新布局。
 
 同一 Section、同一 kind 下，业务 id 或视图类型改变属于身份替换：当该 kind 的几何已启用且仍需显示时，框架重新加载受影响的已有 Section，使 supplementary 进入完整配置/复用路径。仅保留内容注册、未启用几何的 kind 不因此重新加载 Section；环境布局以当前真实环境解析的新分支为准。屏幕外但已启用的 kind 仍参与替换判断。直接提供的 FlowLayout 或未通过 `makeCompositionalSection` 解析的外部布局没有可验证的 kind 启用元数据，保留原有的保守重载行为，不用 DSL 缺省值推断其几何。切换 collection layout 时清理旧布局的解析和滚动记录。
 
 Section 重载同时覆盖该 Section 的其他 supplementary 和 Row，与逐项 reconfigure/reload 互斥；身份替换不受 `.never` 内容刷新策略限制。Row 会重新配置，可能更换实例或执行 `prepareForReuse`，不保证 cell 内部临时状态、输入焦点或编辑内容保留。选择按 Row identity 恢复。
 
-框架创建的 compositional layout 在身份替换时按 Section identity 保留正交滚动偏移，包括 Section 移动和屏幕外 Section 返回可见范围；内容缩短时限制在新布局的有效范围内。恢复先于调用方的显式滚动行为执行。此行为不修改业务 cell 内部嵌套的滚动视图。身份保持不变、仅 refreshID 改变时，继续按刷新规则重配可见 supplementary；默认动作不重新加载 Section，也不额外失效布局。
+框架创建的 compositional layout 在身份替换时按 Section identity 保留正交滚动偏移，包括 Section 移动和屏幕外 Section 返回可见范围；内容缩短时限制在新布局的有效范围内。恢复先于调用方的显式滚动行为执行。此行为不修改业务 cell 内部嵌套的滚动视图。身份保持不变、仅内容版本改变时，继续按刷新规则重配可见 supplementary；默认动作不重新加载 Section，也不额外失效布局。
 
 几何引用缺失内容默认报错；`.whenContentExists()` 显式允许当前 Section 缺少相同 kind 的内容声明，缺少时跳过对应几何。它不按屏幕可见性或逐 item 状态筛选，也不跳过尺寸、kind 唯一性和 provider 所有权校验。声明了内容但当前布局未使用该 kind 时，只保留注册，不生成隐式边界。事件直接使用内容的 `.onTapGesture`、`.onAppear` 等方法。
 
@@ -391,6 +393,23 @@ layout.registerDecorationView(OverlayView.self, forKind: manual.elementKind)
 
 ## Section 的三种组合方式
 
+`ListSection` 和 `TableSection` 都使用 `rows:`、`layout:`、`supplementaries:`。两端都能用 `.layout { … }` 替换布局，用 `.supplementaries { … }` 替换全部附属视图。多个附属视图在同一个闭包内按顺序声明。通过 `section.layout` 和 `section.supplementaries` 读取结果。
+
+Table 每个分区可声明一个页眉和一个页脚。下例在有更多内容时显示页脚，未命中的布局条件使用默认行高。
+
+```swift
+let section = TableSection(0) {
+    TableRow(1, model: "Hello", cell: UITableViewCell.self) { _, _, _ in }
+} layout: {
+    if compact { TableLayout().rowHeight(.fixed(44)) }
+} supplementaries: {
+    TableHeader(view: UITableViewHeaderFooterView.self) { _, _ in }
+    if hasMore {
+        TableFooter(view: UITableViewHeaderFooterView.self) { _, _ in }
+    }
+}
+```
+
 多闭包和链式入口生成相同的 Section 描述，可以按代码组织需要选择。rows、supplementary 内容、decoration 注册和完整布局各自保持明确职责。
 
 ```swift
@@ -410,12 +429,12 @@ let layout = GridLayout(tracks: 1)
             alignment: .top
         )
     }
-let title: ListSectionSupplementary<Int> = SectionSupplementary(
-    UICollectionReusableView.self, kind: titleKind
+let title: ListSectionSupplementary<Int, UICollectionReusableView> = SectionSupplementary(
+    kind: titleKind, view: UICollectionReusableView.self
 ) { view, _ in
     view.accessibilityLabel = "\(count) items"
 }
-.refreshID(count)
+.refresh(id: count)
 let card = SectionDecoration(UICollectionReusableView.self, kind: cardKind)
 
 // 一次完整声明。
@@ -436,29 +455,28 @@ let chained = ListSection(0) { rows }
     .decorations { card }
 ```
 
-第三种方式是把这些值进一步提取成属性和方法：布局属性返回 `ListSectionGridLayout`，rows 方法返回 `RowGroup`，header 方法返回 `ListSectionSupplementary<SectionID>`。在每次构建 Section 时把当前数量、标题等动态数据传给内容方法，不缓存捕获旧状态的内容描述。完整实例见 Examples 的 `LiveRoomViewModel.makeMessagesSection()`。
+第三种方式是把这些值进一步提取成属性和方法：布局属性返回 `ListSectionGridLayout`，rows 方法返回 `RowGroup`，header 方法返回 `ListSectionSupplementary<SectionID, SectionHeaderView>`。在每次构建 Section 时把当前数量、标题等动态数据传给内容方法，不缓存捕获旧状态的内容描述。完整实例见 Examples 的 `LiveRoomViewModel.makeMessagesSection()`。
 
 | Section 入口 | 重复调用 | 空 builder |
 | --- | --- | --- |
 | `.layout { }` | 替换完整布局及其几何修饰 | 恢复默认单轨道估算布局 |
 | `.supplementaries { }` | 替换补充内容集合 | 清空补充内容 |
 | `.decorations { }` | 替换装饰注册集合 | 清空装饰注册 |
-| `.addingSupplementaries { }` | 按顺序追加补充内容 | 保留原集合 |
 | `.addingDecorations { }` | 按顺序追加装饰注册 | 保留原集合 |
 
-集合 builder 支持多个值、数组、Optional、条件和循环；同一次 builder 内按顺序收集，不静默去重。追加相同 supplementary kind 或 decoration 逻辑 kind 仍由正常校验报告冲突。
+集合 builder 支持多个值、数组、Optional、条件和循环；同一次 builder 内按顺序收集，不静默去重。重复声明 supplementary kind 或 decoration 逻辑 kind 会触发诊断。
 
-内容设置和追加不改写显式布局。清空内容后，如果布局仍要求该 kind，则报告缺失绑定；可以同时替换布局，或为确实允许缺少声明的共享布局使用 `.whenContentExists()`。它检查对应内容／注册声明是否存在，与 rows 是否为空无关。无条件声明 header 和 decoration 的普通示例无需加这个修饰。
+替换内容时保留显式布局。清空内容后，如果布局仍要求该 kind，则报告缺失绑定；可以同时替换布局，或为确实允许缺少声明的共享布局使用 `.whenContentExists()`。它检查对应内容／注册声明是否存在，与 rows 是否为空无关。无条件声明 header 和 decoration 的普通示例无需加这个修饰。
 
 布局省略 `decorationItems` 时，默认按当前装饰注册生成背景；因此新增注册会获得默认背景，清空注册会移除这些默认背景。显式 decoration 几何仍由完整布局值决定。
 
-Row 默认按 `refreshID` 变化重配所有匹配项。更新同一身份的内容时应提供版本。`DecorationItemLayout` 的 `zIndex` 默认为 -1。
+Row 和附属视图默认按 `refreshRule.id` 变化重配所有匹配项。更新同一身份的内容时应提供版本。`DecorationItemLayout` 的 `zIndex` 默认为 -1。
 
 ## 状态、环境与单值语义
 
 `layout:` 只接受零或一个布局，支持 optional 和 if/else；多个并列布局编译失败。省略或 nil 使用默认普通列表。Supplementary 和 decoration 集合接受多个值、数组、循环与可选分支。
 
-同一布局修饰方法再次调用时替换整个属性/集合，不隐式合并；同一次集合 builder 内则按声明顺序合并元素、数组和分支，不去重。Section 的 `.layout { ... }` 替换完整布局及修饰配置，保留内容和注册声明；新的布局若省略 `decorationItems`，仍会按保留的注册生成默认背景。Section 的 `.supplementaries { ... }` 和 `.decorations { ... }` 分别替换内容与注册集合；`.addingSupplementaries { ... }` 和 `.addingDecorations { ... }` 则显式追加。
+同一布局修饰方法再次调用时替换整个属性/集合，不隐式合并；同一次集合 builder 内则按声明顺序合并元素、数组和分支，不去重。Section 的 `.layout { ... }` 替换完整布局及修饰配置，保留内容和注册声明；新的布局若省略 `decorationItems`，仍会按保留的注册生成默认背景。Section 的 `.supplementaries { ... }` 和 `.decorations { ... }` 分别替换内容与注册集合。`.addingDecorations { ... }` 用于追加装饰注册。
 
 ```swift
 layout: {
@@ -490,7 +508,7 @@ Grid 和 UIKitListLayout 的 boundarySupplementaries 只接受 BoundarySupplemen
 
 `onVisibleItemsInvalidation` 重复调用会替换原 handler；若 provider 返回的 Section 已有 handler，Section 上的声明会覆盖它。闭包直接交给 UIKit，ListKit 不执行 self-sizing 兼容性检查。包含 estimated item 时应仅用于观察；修改 transform、alpha 等属性时使用确定尺寸并在目标系统验证。
 
-原有通用 Header/Footer 工厂、专用闭包、角色、点击快捷入口，内容侧 geometry modifier，以及 background 配置入口均已删除。UITableView 的 TableHeader/TableFooter 不属于本次 Collection 布局重构范围。
+原有通用 Header/Footer 工厂、专用闭包、角色、点击快捷入口，内容侧 geometry modifier，以及 background 配置入口均已删除。Table 继续用 `TableHeader` 和 `TableFooter` 声明内容，统一放入 `supplementaries` 闭包。
 
 ## 解析诊断与回退
 
@@ -508,7 +526,7 @@ Grid 和 UIKitListLayout 的 boundarySupplementaries 只接受 BoundarySupplemen
 
 这是一项有意的行为变更：
 
-- supplementary 实际 kind 和展示 identity 随之改变。首次从旧描述切换到新描述时按内容身份变化处理；稳定使用新 kind 后，refreshID 继续控制内容刷新。
+- supplementary 实际 kind 和展示 identity 随之改变。首次从旧描述切换到新描述时按内容身份变化处理；稳定使用新 kind 后，内容版本继续控制内容刷新。
 - typed decoration 的逻辑 kind 改变，使生成的实际 elementKind 改变；UIKit 应替换旧元素。生成公式仍包含逻辑 kind 与视图类型，防止跨类型复用。
 - 手动 decoration 的逻辑 kind 同样使用业务名称，实际 elementKind 继续由调用方显式提供；外部注册和布局查询必须与该实际值一致。
 
@@ -536,8 +554,8 @@ Grid 和 UIKitListLayout 的 boundarySupplementaries 只接受 BoundarySupplemen
 | BoundarySupplementaryLayout.providedByCustomLayout | 独立 CustomLayoutBoundary 类型，不暴露几何修饰方法 |
 | whenPresent | whenContentExists，检查内容声明／注册而非屏幕可见性 |
 | ListSupplementaryAnchor | item 使用 ListItemSupplementaryAnchor；boundary 使用 ListBoundaryAlignment（none 不代表居中） |
-| sectionSupplementaries / addingSectionSupplementaries | addingSupplementaries，显式表示追加；旧入口已移除 |
+| sectionSupplementaries / addingSectionSupplementaries | 将全部声明合并到同一个 `.supplementaries { … }` 闭包内 |
 
-所有不带 adding 的集合修饰方法替换此前集合；同一次 builder 内按顺序组合。addingSupplementaries 和 addingDecorations 追加内容／注册，重复 kind 仍会诊断。空 layout builder 的含义维持“默认单轨道估算布局”，不会隐藏 Section；需要隐藏时在内容 builder 中省略 Section。
+同一次 builder 内按顺序组合。重复调用 `.supplementaries` 会替换此前全部内容，重复 kind 会触发诊断。空 layout builder 的含义维持“默认单轨道估算布局”，不会隐藏 Section；需要隐藏时在内容 builder 中省略 Section。
 
 旧 `gridSpacing(v)` 改为 `.trackSpacing(v).lineSpacing(v)`；`groupLineSpacing(v)` 改为 `.lineSpacing(v)`，但现在它默认也影响组间距。若需保留旧的零组间距，显式追加 `.groupSpacing(0)`。旧代码先设置 groupSpacing、再用 gridSpacing 覆盖全部间距时，迁移后应删除该覆盖或调用 `.groupSpacing(nil)`。显式 groupSpacing 不再被 lineSpacing 覆盖；轨道自身显式 spacing 仍优先于全局 trackSpacing。
